@@ -1139,26 +1139,35 @@ fn token_span_at_column(cells: &[TextCell], clicked_idx: usize) -> Option<CellSp
     trim_token_edges(cells, CellSpan { start, end }).filter(|span| span.contains(clicked_idx))
 }
 
+/// Maps each char to the display columns of its grapheme cluster, measured as the
+/// terminal measures clusters with grapheme clustering on (mode 2027, Herdr's
+/// default), so variation selectors, skin tones and ZWJ joins keep their width.
+/// A pane whose program turns mode 2027 off lays out other columns, and the
+/// client cannot see that mode.
 fn text_cells(row: &str) -> Vec<TextCell> {
+    let chars: Vec<char> = row.chars().collect();
+    let codepoints: Vec<u32> = chars.iter().copied().map(u32::from).collect();
+    let mut cells = Vec::with_capacity(chars.len());
     let mut next_col = 0u16;
-    row.chars()
-        .map(|ch| {
-            let width = u16::from(crate::ghostty::unicode_codepoint_width(ch as u32));
-            let start_col = if width == 0 {
-                next_col.saturating_sub(1)
-            } else {
-                next_col
-            };
-            if width > 0 {
-                next_col = next_col.saturating_add(width);
-            }
-            TextCell {
-                ch,
-                start_col,
-                end_col: next_col.saturating_sub(1),
-            }
-        })
-        .collect()
+    let mut idx = 0;
+    while idx < chars.len() {
+        let (consumed, width) = crate::ghostty::unicode_grapheme_width(&codepoints[idx..]);
+        let width = u16::from(width);
+        let start_col = if width == 0 {
+            next_col.saturating_sub(1)
+        } else {
+            next_col
+        };
+        next_col = next_col.saturating_add(width);
+        let end = idx.saturating_add(consumed.max(1)).min(chars.len());
+        cells.extend(chars[idx..end].iter().map(|&ch| TextCell {
+            ch,
+            start_col,
+            end_col: next_col.saturating_sub(1),
+        }));
+        idx = end;
+    }
+    cells
 }
 
 fn cell_index_at_column(cells: &[TextCell], col: u16) -> Option<usize> {
@@ -2208,11 +2217,11 @@ mod tests {
         let byte_idx = row
             .find(needle)
             .unwrap_or_else(|| panic!("{needle:?} not found in {row:?}"));
-        let prefix = &row[..byte_idx];
-        prefix
-            .chars()
-            .map(|ch| u16::from(crate::ghostty::unicode_codepoint_width(ch as u32)))
-            .sum()
+        let char_idx = row[..byte_idx].chars().count();
+        text_cells(row)
+            .get(char_idx)
+            .map(|cell| cell.start_col)
+            .unwrap_or_else(|| panic!("{needle:?} has no cell in {row:?}"))
     }
 
     fn assert_selects(row: &str, click: &str, expected: &str) {
@@ -2361,6 +2370,26 @@ mod tests {
                 None,
                 "second display cell of {delimiter:?} should not select"
             );
+        }
+    }
+
+    #[test]
+    fn double_click_word_bounds_measure_grapheme_clusters() {
+        for (row, expected, bounds) in [
+            ("\u{26A0}\u{FE0F} warning", "warning", (3, 9)),
+            ("\u{1F44D}\u{1F3FD} ok", "ok", (3, 4)),
+            (
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} family",
+                "family",
+                (3, 8),
+            ),
+        ] {
+            assert_eq!(
+                word_bounds_at_column(row, col_of(row, expected)),
+                Some(bounds),
+                "{row:?}"
+            );
+            assert_selects(row, expected, expected);
         }
     }
 

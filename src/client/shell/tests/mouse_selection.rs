@@ -1086,6 +1086,28 @@ fn triple_click_copies_whole_grapheme_clusters_at_line_ends() {
     }
 }
 
+/// Reads the row the way the server does, so the emoji keeps its terminal width.
+#[test]
+fn double_click_after_emoji_copies_the_clicked_word() {
+    let mut terminal = crate::ghostty::Terminal::new(19, 3, 100).expect("terminal");
+    terminal.write("\u{26A0}\u{FE0F} warning".as_bytes());
+    let read = |anchor: (u16, u32), cursor: (u16, u32)| {
+        terminal
+            .read_text_screen(anchor, cursor, false)
+            .expect("row text")
+    };
+    let mut state = word_drag_state(true);
+    let word = start_word_drag(&mut state);
+    word_row_reply(&mut state, &word, &read((0, 0), (18, 0)));
+    let release = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+    let (anchor, cursor) = selection_read_points(&release.actions);
+    assert_eq!((anchor.col, cursor.col), (3, 9));
+    assert_eq!(
+        read((anchor.col, anchor.row), (cursor.col, cursor.row)),
+        "warning"
+    );
+}
+
 #[test]
 fn triple_click_in_mouse_reporting_pane_forwards_every_press() {
     let mut state = word_drag_state(false);
