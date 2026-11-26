@@ -2626,6 +2626,47 @@ mod tests {
         );
     }
 
+    fn copy_motion_col(row: &str, motion: PaneCopyMotion) -> u16 {
+        let (mut app, public_pane_id) = app_with_test_workspace();
+        let pane_id = app.state.workspaces[0].tabs[0].root_pane;
+        app.state.insert_test_runtime(
+            pane_id,
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+                20,
+                5,
+                1000,
+                row.as_bytes(),
+            ),
+        );
+        let response = app.handle_pane_copy_motion(
+            "req".into(),
+            PaneCopyMotionParams {
+                pane_id: public_pane_id,
+                cursor: PaneTextPoint { row: 0, col: 0 },
+                motion,
+                content_revision: None,
+            },
+        );
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::PaneCopyMotion { cursor, .. } = success.result else {
+            panic!("expected a copy motion: {response}");
+        };
+        cursor.col
+    }
+
+    #[tokio::test]
+    async fn api_line_motions_measure_grapheme_clusters() {
+        for (row, motion, col) in [
+            ("\u{26A0}\u{FE0F} warning", PaneCopyMotion::LineEnd, 9),
+            ("ok \u{1F44D}\u{1F3FD}", PaneCopyMotion::LineEnd, 3),
+            ("中\u{200B}", PaneCopyMotion::LineEnd, 0),
+            ("中\u{301}", PaneCopyMotion::LineEnd, 0),
+            ("  \u{1F44D}\u{1F3FD} ok", PaneCopyMotion::FirstNonBlank, 2),
+        ] {
+            assert_eq!(copy_motion_col(row, motion), col, "{row:?} {motion:?}");
+        }
+    }
+
     #[tokio::test]
     async fn api_paragraph_motion_preserves_the_copy_cursor_column() {
         let (mut app, public_pane_id) = app_with_test_workspace();

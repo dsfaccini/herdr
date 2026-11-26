@@ -1055,10 +1055,12 @@ pub(crate) fn safe_web_url(url: &str) -> Option<&str> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TextCell {
-    ch: char,
-    start_col: u16,
+pub(crate) struct TextCell {
+    pub(crate) ch: char,
+    pub(crate) start_col: u16,
     end_col: u16,
+    /// Display width of the char's whole grapheme cluster; 0 for a zero-width cluster.
+    pub(crate) cluster_width: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1144,7 +1146,7 @@ fn token_span_at_column(cells: &[TextCell], clicked_idx: usize) -> Option<CellSp
 /// default), so variation selectors, skin tones and ZWJ joins keep their width.
 /// A pane whose program turns mode 2027 off lays out other columns, and the
 /// client cannot see that mode.
-fn text_cells(row: &str) -> Vec<TextCell> {
+pub(crate) fn text_cells(row: &str) -> Vec<TextCell> {
     let chars: Vec<char> = row.chars().collect();
     let codepoints: Vec<u32> = chars.iter().copied().map(u32::from).collect();
     let mut cells = Vec::with_capacity(chars.len());
@@ -1164,6 +1166,7 @@ fn text_cells(row: &str) -> Vec<TextCell> {
             ch,
             start_col,
             end_col: next_col.saturating_sub(1),
+            cluster_width: width,
         }));
         idx = end;
     }

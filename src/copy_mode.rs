@@ -2,32 +2,22 @@ use crossterm::event::{KeyCode, KeyModifiers};
 
 use crate::input::TerminalKey;
 
+// Both line motions read columns from `text_cells`, which measures grapheme clusters
+// as the terminal does with mode 2027 on; a pane that turns it off lays out other columns.
+
 pub(crate) fn first_non_blank_col(text: &str) -> Option<u16> {
-    let mut col = 0u16;
-    for ch in text.chars() {
-        if !ch.is_whitespace() {
-            return Some(col);
-        }
-        col = col.saturating_add(char_cell_width(ch));
-    }
-    None
+    crate::app::actions::text_cells(text)
+        .into_iter()
+        .find(|cell| !cell.ch.is_whitespace())
+        .map(|cell| cell.start_col)
 }
 
 pub(crate) fn last_character_col(text: &str) -> Option<u16> {
-    let mut col = 0u16;
-    let mut last_col = None;
-    for ch in text.chars() {
-        let width = u16::from(crate::ghostty::unicode_codepoint_width(ch as u32));
-        if width > 0 {
-            last_col = Some(col);
-            col = col.saturating_add(width);
-        }
-    }
-    last_col
-}
-
-fn char_cell_width(ch: char) -> u16 {
-    u16::from(crate::ghostty::unicode_codepoint_width(ch as u32)).max(1)
+    crate::app::actions::text_cells(text)
+        .into_iter()
+        .rev()
+        .find(|cell| cell.cluster_width > 0)
+        .map(|cell| cell.start_col)
 }
 
 pub(crate) fn copy_mode_page_lines(height: u16, half_page: bool) -> usize {
@@ -82,5 +72,22 @@ fn shifted_ascii_char(ch: char) -> Option<char> {
         '/' => Some('?'),
         '`' => Some('~'),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_character_col_skips_trailing_zero_width_clusters() {
+        for (text, col) in [
+            ("中\u{200B}", Some(0)),
+            ("a\u{200B}", Some(0)),
+            ("中\u{301}", Some(0)),
+            ("\u{200B}", None),
+        ] {
+            assert_eq!(last_character_col(text), col, "{text:?}");
+        }
     }
 }
