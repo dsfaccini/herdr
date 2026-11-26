@@ -1097,6 +1097,15 @@ pub(crate) fn word_bounds_at_column(row: &str, col: u16) -> Option<(u16, u16)> {
     Some(span.columns(&cells))
 }
 
+/// Finds the display column where a triple-clicked row's text starts, or `None`
+/// for a blank row. Works on formatted row text, where blanks are one-column spaces.
+pub(crate) fn line_start_column(row: &str) -> Option<u16> {
+    if row.trim_start_matches(' ').is_empty() {
+        return None;
+    }
+    u16::try_from(row.chars().take_while(|ch| *ch == ' ').count()).ok()
+}
+
 fn url_at_byte(text: &str, clicked_byte: usize) -> Option<&str> {
     let range = url_byte_range(text, clicked_byte)?;
     text.get(range)

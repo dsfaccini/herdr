@@ -2241,23 +2241,33 @@ impl ClientShellState {
                             last_event: mouse,
                         });
                     } else if super::contains(hit.inner_rect, point) {
-                        let click = ClientPaneClick {
+                        let mut click = ClientPaneClick {
                             pane_id: hit.pane_id.clone(),
                             viewport_row: mouse.row.saturating_sub(hit.inner_rect.y),
                             col: mouse.column.saturating_sub(hit.inner_rect.x),
                             at: std::time::Instant::now(),
+                            clicks: 1,
                         };
-                        if mouse.modifiers.is_empty()
-                            && previous_pane_click
-                                .as_ref()
-                                .is_some_and(|previous| previous.is_double_click_for(&click))
-                        {
+                        if let Some(previous) = previous_pane_click.filter(|previous| {
+                            mouse.modifiers.is_empty() && previous.is_double_click_for(&click)
+                        }) {
+                            // libghostty caps a run at three, so later quick presses keep the line.
+                            click.clicks = previous.clicks.saturating_add(1).min(3);
+                        }
+                        let unit = match click.clicks {
+                            2 => Some(ClientSelectionUnit::Word),
+                            3 => Some(ClientSelectionUnit::Line),
+                            _ => None,
+                        };
+                        if let Some(unit) = unit {
                             self.request_word_selection(
                                 &hit,
                                 click.viewport_row,
                                 click.col,
+                                unit,
                                 outcome,
                             );
+                            self.last_pane_click = Some(click);
                         } else {
                             if mouse.modifiers.is_empty() {
                                 self.last_pane_click = Some(click);

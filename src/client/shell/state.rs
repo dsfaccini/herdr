@@ -773,6 +773,8 @@ pub(super) struct ClientPaneClick {
     pub(super) viewport_row: u16,
     pub(super) col: u16,
     pub(super) at: std::time::Instant,
+    /// Presses in this multi-click run: 1 anchors, 2 selects a word, 3 a line.
+    pub(super) clicks: u8,
 }
 
 impl ClientPaneClick {

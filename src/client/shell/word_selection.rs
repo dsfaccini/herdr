@@ -1,11 +1,30 @@
 use super::*;
 
-/// Held second press. Keep only one row read in flight and use the latest
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ClientSelectionUnit {
+    Word,
+    /// One screen row, because the row read reports no soft wrap.
+    Line,
+}
+
+impl ClientSelectionUnit {
+    fn bounds_at(self, row: &str, col: u16, end_col: u16) -> Option<(u16, u16)> {
+        match self {
+            Self::Word => crate::app::actions::word_bounds_at_column(row, col),
+            // End at the row's last column: the client measures widths per codepoint while
+            // the terminal clusters graphemes, and the server trims trailing blanks on copy.
+            Self::Line => crate::app::actions::line_start_column(row).map(|start| (start, end_col)),
+        }
+    }
+}
+
+/// Held second or third press. Keep only one row read in flight and use the latest
 /// pointer position when it returns, so remote latency cannot queue up motion.
 #[derive(Debug)]
 pub(super) struct ClientWordSelection {
     pub(super) pane_id: String,
     pub(super) focus_confirmed: bool,
+    unit: ClientSelectionUnit,
     anchor: (u32, u16),
     anchor_bounds: Option<(u16, u16)>,
     cursor: (u32, u16),
@@ -23,6 +42,7 @@ impl ClientShellState {
         hit: &PaneHit,
         viewport_row: u16,
         col: u16,
+        unit: ClientSelectionUnit,
         outcome: &mut ClientShellInput,
     ) {
         let row = crate::selection::absolute_row_for_viewport(viewport_row, hit.scroll);
@@ -34,6 +54,7 @@ impl ClientShellState {
                 .as_deref()
                 .and_then(|snapshot| snapshot.focused_pane_id.as_deref())
                 == Some(hit.pane_id.as_str()),
+            unit,
             anchor: (row, col),
             anchor_bounds: None,
             cursor: (row, col),
@@ -130,9 +151,10 @@ impl ClientShellState {
             self.request_word_selection_row(gesture.cursor.0, outcome);
             return;
         };
-        let (start_col, end_col) =
-            crate::app::actions::word_bounds_at_column(text, gesture.cursor.1)
-                .unwrap_or((gesture.cursor.1, gesture.cursor.1));
+        let (start_col, end_col) = gesture
+            .unit
+            .bounds_at(text, gesture.cursor.1, gesture.end_col)
+            .unwrap_or((gesture.cursor.1, gesture.cursor.1));
         let start = (gesture.anchor.0, anchor_start).min((gesture.cursor.0, start_col));
         let end = (gesture.anchor.0, anchor_end).max((gesture.cursor.0, end_col));
         self.selection = Some(crate::selection::Selection::absolute_range(
@@ -203,7 +225,9 @@ impl ClientShellState {
         gesture.pending_row = None;
         if gesture.anchor_bounds.is_none() {
             gesture.anchor_bounds =
-                crate::app::actions::word_bounds_at_column(&text, gesture.anchor.1);
+                gesture
+                    .unit
+                    .bounds_at(&text, gesture.anchor.1, gesture.end_col);
             if gesture.anchor_bounds.is_none() {
                 self.cancel_word_selection();
                 return (true, Vec::new());

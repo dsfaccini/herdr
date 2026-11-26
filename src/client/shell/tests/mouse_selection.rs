@@ -762,6 +762,363 @@ fn double_click_drag_autoscroll_keeps_absolute_word_anchor() {
     assert!(state.selection_autoscroll.is_none());
 }
 
+fn has_selection_read(actions: &[ClientShellAction]) -> bool {
+    actions.iter().any(|action| {
+        matches!(action, ClientShellAction::Endpoint { request, .. }
+            if matches!(request.method, crate::api::schema::Method::PaneSelectionRead(_)))
+    })
+}
+
+fn selection_read_points(
+    actions: &[ClientShellAction],
+) -> (
+    crate::api::schema::PaneTextPoint,
+    crate::api::schema::PaneTextPoint,
+) {
+    actions
+        .iter()
+        .find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. } => match &request.method {
+                crate::api::schema::Method::PaneSelectionRead(params) => {
+                    Some((params.anchor, params.cursor))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("selection read")
+}
+
+fn left_press_with(
+    state: &mut ClientShellState,
+    row: u16,
+    col: u16,
+    modifiers: KeyModifiers,
+) -> ClientShellInput {
+    let pane = state.hits.panes[0].clone();
+    state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: pane.inner_rect.x + col,
+        row: pane.inner_rect.y + row,
+        modifiers,
+    })])
+}
+
+/// Presses a third time where `start_word_drag` double-clicked.
+fn start_line_drag(state: &mut ClientShellState) -> String {
+    start_word_drag(state);
+    word_drag_mouse(state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+    let third = word_drag_mouse(state, MouseEventKind::Down(MouseButton::Left), 0, 8);
+    assert!(third.actions.iter().any(|action| matches!(action, ClientShellAction::Endpoint { request, .. }
+        if matches!(&request.method, crate::api::schema::Method::PaneSelectionRead(params)
+            if params.anchor.col == 0 && params.cursor.col == state.hits.panes[0].inner_rect.width - 1))));
+    word_read_id(&third.actions)
+}
+
+#[test]
+fn client_triple_click_selects_line_and_copies_only_after_release() {
+    for (copy_on_select, release_before_response) in [(false, true), (true, false)] {
+        let mut state = word_drag_state(copy_on_select);
+        let line = start_line_drag(&mut state);
+        let release = MouseEventKind::Up(MouseButton::Left);
+        if release_before_response {
+            assert!(word_drag_mouse(&mut state, release, 0, 8)
+                .actions
+                .is_empty());
+        }
+        let mut actions = word_row_reply(&mut state, &line, "  alpha bravo");
+        if !release_before_response {
+            assert!(actions.is_empty(), "holding the third press must not copy");
+            assert!(state.selection.as_ref().unwrap().is_in_progress());
+            actions = word_drag_mouse(&mut state, release, 0, 8).actions;
+        }
+        assert!(state.selection.as_ref().unwrap().is_finalized());
+        assert_eq!(
+            state.selection.as_ref().unwrap().ordered_cells(),
+            ((0, 2), (0, 18))
+        );
+        assert!(
+            word_drag_mouse(&mut state, release, 0, 8)
+                .actions
+                .is_empty(),
+            "copy only once"
+        );
+        if copy_on_select {
+            assert_eq!(
+                selection_read_points(&actions),
+                (
+                    crate::api::schema::PaneTextPoint { row: 0, col: 2 },
+                    crate::api::schema::PaneTextPoint { row: 0, col: 18 }
+                )
+            );
+            let copied = word_row_reply(&mut state, &word_read_id(&actions), "alpha bravo");
+            assert!(
+                matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"alpha bravo")
+            );
+            assert!(state.tick_copy_feedback(state.selection_highlight_clear_deadline.unwrap()));
+            assert!(state.selection.is_none());
+        } else {
+            assert!(actions.is_empty(), "manual selection must not auto-copy");
+            assert!(state.selection.is_some());
+        }
+    }
+}
+
+#[test]
+fn triple_click_after_copied_word_selects_line() {
+    let mut state = word_drag_state(true);
+    let word = start_word_drag(&mut state);
+    word_row_reply(&mut state, &word, "alpha bravo charlie");
+    let release = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+    let copied = word_row_reply(&mut state, &word_read_id(&release.actions), "bravo");
+    assert!(matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"bravo"));
+
+    let third = word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, 8);
+    word_row_reply(
+        &mut state,
+        &word_read_id(&third.actions),
+        "alpha bravo charlie",
+    );
+    let release = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+    assert_eq!(
+        selection_read_points(&release.actions),
+        (
+            crate::api::schema::PaneTextPoint { row: 0, col: 0 },
+            crate::api::schema::PaneTextPoint { row: 0, col: 18 }
+        )
+    );
+    let copied = word_row_reply(
+        &mut state,
+        &word_read_id(&release.actions),
+        "alpha bravo charlie",
+    );
+    assert!(
+        matches!(&copied[..], [ClientShellAction::ClipboardWrite(bytes)] if bytes == b"alpha bravo charlie")
+    );
+}
+
+#[test]
+fn triple_click_outside_window_starts_new_selection() {
+    for (row, col, late) in [(0, 10, false), (2, 8, false), (0, 8, true)] {
+        let mut state = word_drag_state(false);
+        start_word_drag(&mut state);
+        word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+        if late {
+            let previous = state
+                .last_pane_click
+                .as_mut()
+                .expect("a double-click continues the run");
+            previous.at = previous
+                .at
+                .checked_sub(std::time::Duration::from_millis(351))
+                .expect("earlier instant");
+        }
+        let third = word_drag_mouse(
+            &mut state,
+            MouseEventKind::Down(MouseButton::Left),
+            row,
+            col,
+        );
+        assert!(!has_selection_read(&third.actions));
+        assert!(state.word_selection_gesture.is_none());
+        assert!(state.selection.as_ref().unwrap().is_just_click());
+    }
+}
+
+#[test]
+fn quick_presses_after_a_triple_click_keep_selecting_the_line() {
+    let mut state = word_drag_state(false);
+    start_line_drag(&mut state);
+    for _ in 0..2 {
+        word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+        let press = word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, 8);
+        word_row_reply(
+            &mut state,
+            &word_read_id(&press.actions),
+            "alpha bravo charlie",
+        );
+        assert_eq!(
+            state.selection.as_ref().unwrap().ordered_cells(),
+            ((0, 0), (0, 18))
+        );
+    }
+}
+
+#[test]
+fn fourth_press_outside_window_after_triple_click_anchors() {
+    for (col, late) in [(10, false), (8, true)] {
+        let mut state = word_drag_state(false);
+        start_line_drag(&mut state);
+        word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+        if late {
+            let previous = state
+                .last_pane_click
+                .as_mut()
+                .expect("a triple-click continues the run");
+            previous.at = previous
+                .at
+                .checked_sub(std::time::Duration::from_millis(351))
+                .expect("earlier instant");
+        }
+        let fourth = word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, col);
+        assert!(
+            !has_selection_read(&fourth.actions),
+            "col {col}, late {late}"
+        );
+        assert!(state.word_selection_gesture.is_none());
+        assert!(state.selection.as_ref().unwrap().is_just_click());
+    }
+}
+
+#[test]
+fn double_click_drag_ends_the_click_run() {
+    let mut state = word_drag_state(false);
+    let word = start_word_drag(&mut state);
+    word_row_reply(&mut state, &word, "alpha bravo charlie");
+    word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 0, 9);
+    word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 9);
+    let third = word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, 8);
+    assert!(!has_selection_read(&third.actions));
+    assert!(state.selection.as_ref().unwrap().is_just_click());
+}
+
+#[test]
+fn modified_third_press_anchors_a_plain_selection() {
+    for modifiers in [KeyModifiers::ALT, KeyModifiers::SHIFT] {
+        let mut state = word_drag_state(false);
+        start_word_drag(&mut state);
+        word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+        let third = left_press_with(&mut state, 0, 8, modifiers);
+        assert!(!has_selection_read(&third.actions), "{modifiers:?}");
+        assert!(state.word_selection_gesture.is_none());
+        assert!(state.selection.as_ref().unwrap().is_just_click());
+    }
+}
+
+#[test]
+fn triple_click_on_blank_row_selects_nothing() {
+    for text in ["   ", ""] {
+        let mut state = word_drag_state(true);
+        let line = start_line_drag(&mut state);
+        assert!(word_row_reply(&mut state, &line, text).is_empty());
+        assert!(
+            word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8)
+                .actions
+                .is_empty()
+        );
+        assert!(state.selection.is_none(), "{text:?}");
+        assert!(state.word_selection_gesture.is_none());
+    }
+}
+
+#[test]
+fn triple_click_drag_extends_by_whole_lines() {
+    let mut state = word_drag_state(false);
+    let line = start_line_drag(&mut state);
+    word_row_reply(&mut state, &line, "alpha bravo charlie");
+    let drag = word_drag_mouse(&mut state, MouseEventKind::Drag(MouseButton::Left), 1, 3);
+    word_row_reply(
+        &mut state,
+        &word_read_id(&drag.actions),
+        " delta echo foxtrot",
+    );
+    assert_eq!(
+        state.selection.as_ref().unwrap().ordered_cells(),
+        ((0, 0), (1, 18))
+    );
+    word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 1, 3);
+    assert!(state.selection.as_ref().unwrap().is_finalized());
+}
+
+#[test]
+fn triple_click_line_read_ignores_late_reply_after_typing_or_new_click() {
+    for typing in [false, true] {
+        let mut state = word_drag_state(false);
+        let word = start_word_drag(&mut state);
+        word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+        let third = word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 0, 8);
+        let line = word_read_id(&third.actions);
+        assert!(
+            word_row_reply(&mut state, &word, "alpha bravo charlie").is_empty(),
+            "the third press supersedes the word read"
+        );
+        assert!(state.selection.is_none());
+        if typing {
+            state.handle_input_bytes(b"x");
+        } else {
+            word_drag_mouse(&mut state, MouseEventKind::Down(MouseButton::Left), 2, 0);
+            word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 2, 0);
+        }
+        assert!(word_row_reply(&mut state, &line, "alpha bravo charlie").is_empty());
+        assert!(state.selection.is_none());
+    }
+}
+
+/// Reads rows the way the server does, so grapheme clusters keep their terminal widths.
+#[test]
+fn triple_click_copies_whole_grapheme_clusters_at_line_ends() {
+    for (row, start_col, expected) in [
+        ("\u{26A0}\u{FE0F} warning", 0, "\u{26A0}\u{FE0F} warning"),
+        (
+            "\u{1F44D}\u{1F3FD}xxxxxxxxxxxxxxxxx",
+            0,
+            "\u{1F44D}\u{1F3FD}xxxxxxxxxxxxxxxxx",
+        ),
+        (" 中文 abc 日本", 1, "中文 abc 日本"),
+    ] {
+        let mut terminal = crate::ghostty::Terminal::new(19, 3, 100).expect("terminal");
+        terminal.write(row.as_bytes());
+        let read = |anchor: (u16, u32), cursor: (u16, u32)| {
+            terminal
+                .read_text_screen(anchor, cursor, false)
+                .expect("row text")
+        };
+        let mut state = word_drag_state(true);
+        let line = start_line_drag(&mut state);
+        word_row_reply(&mut state, &line, &read((0, 0), (18, 0)));
+        let release = word_drag_mouse(&mut state, MouseEventKind::Up(MouseButton::Left), 0, 8);
+        let (anchor, cursor) = selection_read_points(&release.actions);
+        assert_eq!((anchor.col, cursor.col), (start_col, 18), "{row:?}");
+        assert_eq!(
+            read((anchor.col, anchor.row), (cursor.col, cursor.row)),
+            expected
+        );
+    }
+}
+
+#[test]
+fn triple_click_in_mouse_reporting_pane_forwards_every_press() {
+    let mut state = word_drag_state(false);
+    let mut reporting = state.pane_surface.as_ref().unwrap().clone();
+    reporting.surface_revision += 1;
+    reporting.panes[0].mouse_reporting = true;
+    state.set_pane_surface(reporting);
+    state.compose(106, 20).expect("composed frame");
+    for _ in 0..3 {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            let input = word_drag_mouse(&mut state, kind, 0, 8);
+            assert!(matches!(
+                &input.requests[..],
+                [ClientMessage::ClientShellPaneInput { pane_id, events }]
+                    if pane_id == "pane_1"
+                        && matches!(
+                            &events[..],
+                            [ClientPaneInputEvent::Mouse {
+                                position: ClientMousePosition::Cell { column: 8, row: 0 },
+                                ..
+                            }]
+                        )
+            ));
+            assert!(!has_selection_read(&input.actions));
+        }
+    }
+    assert!(state.selection.is_none());
+    assert!(state.word_selection_gesture.is_none());
+}
+
 #[test]
 fn pane_content_updates_preserve_live_ranges_until_geometry_or_screen_changes() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
