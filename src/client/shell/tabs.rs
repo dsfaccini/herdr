@@ -9,6 +9,7 @@ pub(crate) fn render_tab_bar(
     area: Rect,
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
+    stale: bool,
     tab_scroll: &mut usize,
     reveal_focused_tab: &mut bool,
     tab_drag_insert_index: Option<usize>,
@@ -24,7 +25,7 @@ pub(crate) fn render_tab_bar(
     let desired_widths = tabs
         .iter()
         .map(|tab| {
-            let label = tab_label(tab);
+            let label = tab_label(tab, config);
             display_width(&label).saturating_add(4).max(MIN_TAB_WIDTH)
         })
         .collect::<Vec<_>>();
@@ -92,7 +93,7 @@ pub(crate) fn render_tab_bar(
     let mut first_visible = None;
     let mut last_visible = None;
     for (index, tab) in tabs.iter().enumerate().skip(*tab_scroll) {
-        let name = tab_label(tab);
+        let name = tab_label(tab, config);
         let desired = desired_widths[index];
         let remaining = tab_right.saturating_sub(x);
         let width = desired.min(remaining);
@@ -123,6 +124,15 @@ pub(crate) fn render_tab_bar(
             right_padding = padding.saturating_sub(left) as usize,
         );
         put_text(buffer, rect.x, rect.y, rect.width, &text, style);
+        if shows_tab_status(tab.agent_status) && left < width {
+            if let Some(cell) = buffer.cell_mut((rect.x + left, rect.y)) {
+                cell.set_fg(if stale {
+                    palette.overlay0
+                } else {
+                    status_color(tab.agent_status, palette)
+                });
+            }
+        }
         hits.tabs.push((rect, tab.tab_id.clone()));
         first_visible.get_or_insert(index);
         last_visible = Some(index);
@@ -371,12 +381,29 @@ fn max_tab_scroll(widths: &[u16], available: u16) -> usize {
     start
 }
 
-fn tab_label(tab: &ClientShellTab) -> String {
-    if tab.zoomed {
+fn tab_label(tab: &ClientShellTab, config: &ClientShellConfig) -> String {
+    let label = if tab.zoomed {
         format!("{} Z", tab.label)
     } else {
         tab.label.clone()
+    };
+    if shows_tab_status(tab.agent_status) {
+        format!(
+            "{} {label}",
+            status_icon(tab.agent_status, config.status_indicators)
+        )
+    } else {
+        label
     }
+}
+
+/// A tab shows the states that ask for attention, so an idle tab keeps its plain label.
+fn shows_tab_status(status: crate::api::schema::AgentStatus) -> bool {
+    use crate::api::schema::AgentStatus;
+    matches!(
+        status,
+        AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
+    )
 }
 
 #[cfg(test)]

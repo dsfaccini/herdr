@@ -527,3 +527,46 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
             if params.workspace_id == "ws_1" && !params.close_group
     ));
 }
+
+#[test]
+fn tab_bar_marks_tabs_whose_agents_need_attention() {
+    let mut snapshot = snapshot();
+    snapshot.tabs[0].label = "quiet".into();
+    snapshot.tabs.extend(
+        [
+            ("asks", AgentStatus::Blocked),
+            ("runs", AgentStatus::Working),
+            ("ends", AgentStatus::Done),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (label, agent_status))| ClientShellTab {
+            tab_id: format!("tab_{}", index + 2),
+            workspace_id: "ws_1".into(),
+            number: index + 2,
+            label: label.into(),
+            custom_label: true,
+            zoomed: false,
+            focused: false,
+            agent_status,
+        }),
+    );
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+    let frame = state.compose(120, 20).expect("tab bar with agent states");
+    let palette = state.config.palette.clone();
+    let bar = Rect::new(0, 0, frame.width, 1);
+
+    assert!(frame_rows(&frame)[0].contains(" quiet "));
+    assert!(!frame_rows(&frame)[0].contains("● quiet"));
+    for (label, color) in [
+        ("● asks", palette.red),
+        ("● runs", palette.yellow),
+        ("● ends", palette.teal),
+    ] {
+        let (x, y) = cell_symbol_position(&frame, bar, label);
+        let icon = &frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)];
+        assert_eq!(icon.fg, crate::protocol::color_to_u32(color), "{label}");
+    }
+}
