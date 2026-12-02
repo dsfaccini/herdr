@@ -131,6 +131,11 @@ pub(crate) fn render_tab_bar(
                 } else {
                     status_color(tab.agent_status, palette)
                 });
+                // Every status color is close to the accent, so the focused tab's icon gets
+                // the unfocused tabs' background.
+                if tab.focused {
+                    cell.set_bg(palette.surface0);
+                }
             }
         }
         hits.tabs.push((rect, tab.tab_id.clone()));
@@ -387,14 +392,13 @@ fn tab_label(tab: &ClientShellTab, config: &ClientShellConfig) -> String {
     } else {
         tab.label.clone()
     };
-    if shows_tab_status(tab.agent_status) {
-        format!(
-            "{} {label}",
-            status_icon(tab.agent_status, config.status_indicators)
-        )
+    // An idle tab keeps the icon's column blank, so a status change never moves a tab.
+    let icon = if shows_tab_status(tab.agent_status) {
+        status_icon(tab.agent_status, config.status_indicators)
     } else {
-        label
-    }
+        " "
+    };
+    format!("{icon} {label}")
 }
 
 /// A tab shows the states that ask for attention, so an idle tab keeps its plain label.

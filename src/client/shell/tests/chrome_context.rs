@@ -531,12 +531,14 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
 #[test]
 fn tab_bar_marks_tabs_whose_agents_need_attention() {
     let mut snapshot = snapshot();
-    snapshot.tabs[0].label = "quiet".into();
+    snapshot.tabs[0].label = "here".into();
+    snapshot.tabs[0].custom_label = true;
+    snapshot.tabs[0].agent_status = AgentStatus::Working;
     snapshot.tabs.extend(
         [
             ("asks", AgentStatus::Blocked),
-            ("runs", AgentStatus::Working),
             ("ends", AgentStatus::Done),
+            ("quiet", AgentStatus::Idle),
         ]
         .into_iter()
         .enumerate()
@@ -554,19 +556,64 @@ fn tab_bar_marks_tabs_whose_agents_need_attention() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
     state.set_pane_surface(surface());
-    let frame = state.compose(120, 20).expect("tab bar with agent states");
     let palette = state.config.palette.clone();
-    let bar = Rect::new(0, 0, frame.width, 1);
+    let icon_cell = |frame: &FrameData, label: &str| {
+        let (x, y) = cell_symbol_position(frame, Rect::new(0, 0, frame.width, 1), label);
+        frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)].clone()
+    };
 
-    assert!(frame_rows(&frame)[0].contains(" quiet "));
-    assert!(!frame_rows(&frame)[0].contains("● quiet"));
+    let frame = state.compose(120, 20).expect("tab bar with agent states");
+    let widths = state
+        .hits
+        .tabs
+        .iter()
+        .map(|(rect, _)| rect.width)
+        .collect::<Vec<_>>();
+    assert!(frame_rows(&frame)[0].contains("   quiet "));
     for (label, color) in [
+        ("● here", palette.yellow),
         ("● asks", palette.red),
-        ("● runs", palette.yellow),
         ("● ends", palette.teal),
     ] {
-        let (x, y) = cell_symbol_position(&frame, bar, label);
-        let icon = &frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)];
-        assert_eq!(icon.fg, crate::protocol::color_to_u32(color), "{label}");
+        assert_eq!(
+            icon_cell(&frame, label).fg,
+            crate::protocol::color_to_u32(color),
+            "{label}"
+        );
     }
+    assert_eq!(
+        icon_cell(&frame, "● here").bg,
+        crate::protocol::color_to_u32(palette.surface0),
+        "the focused tab's icon keeps a background its color reads on"
+    );
+
+    let mut settled = state.snapshot.as_deref().expect("snapshot").clone();
+    for tab in &mut settled.tabs {
+        tab.agent_status = AgentStatus::Idle;
+    }
+    state.set_snapshot(Box::new(settled));
+    state.compose(120, 20).expect("tab bar with idle tabs");
+    assert_eq!(
+        state
+            .hits
+            .tabs
+            .iter()
+            .map(|(rect, _)| rect.width)
+            .collect::<Vec<_>>(),
+        widths,
+        "a status change keeps every tab's width"
+    );
+
+    let mut asks = state.snapshot.as_deref().expect("snapshot").clone();
+    asks.tabs[1].agent_status = AgentStatus::Blocked;
+    state.set_snapshot(Box::new(asks));
+    state.set_endpoint_status(&ClientEndpointId::Local, ClientEndpointStatus::Reconnecting);
+    let frame = state
+        .compose(120, 20)
+        .expect("tab bar of a disconnected endpoint");
+    assert_eq!(
+        icon_cell(&frame, "● asks").fg,
+        crate::protocol::color_to_u32(palette.overlay0),
+        "a disconnected endpoint dims its tab icons"
+    );
 }
