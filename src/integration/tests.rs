@@ -5083,23 +5083,83 @@ fn install_antigravity_cli_rewrites_stale_herdr_block() {
 
     // The block is Herdr-owned and rewritten wholesale, so a stale lifecycle
     // install is migrated to session-only rather than merged with.
+    let mut keys = block.keys().map(String::as_str).collect::<Vec<_>>();
+    keys.sort_unstable();
     assert_eq!(
-        block.keys().map(String::as_str).collect::<Vec<_>>(),
-        vec!["PreInvocation"],
+        keys,
+        vec!["PreInvocation", "SessionStart"],
         "stale lifecycle events should be gone"
     );
-    let entries = block
-        .get("PreInvocation")
-        .and_then(Value::as_array)
-        .unwrap();
-    assert_eq!(entries.len(), 1);
-    assert!(entries[0].get("hooks").is_none());
-    assert!(entries[0]
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(|command| command != "stale" && command != "stale idle"));
+    for (event, _) in ANTIGRAVITY_CLI_HOOK_EVENTS {
+        let entries = block.get(event).and_then(Value::as_array).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].get("hooks").is_none());
+        assert!(entries[0]
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| command != "stale" && command != "stale idle"));
+    }
 
     std::env::remove_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn antigravity_cli_status_reports_outdated_when_hooks_json_missing_or_stale() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let agy_dir = base.join(".gemini").join("config");
+    fs::create_dir_all(&agy_dir).unwrap();
+    std::env::set_var(ANTIGRAVITY_CLI_CONFIG_DIR_ENV_VAR, &agy_dir);
+    let installed = install_antigravity_cli().unwrap();
+    let hooks_path = agy_dir.join("hooks.json");
+
+    let agy_state = || {
+        installed_integration_statuses()
+            .into_iter()
+            .find(|status| status.target == crate::api::schema::IntegrationTarget::AntigravityCli)
+            .expect("antigravity cli integration status")
+            .state
+    };
+    assert_eq!(agy_state(), IntegrationStatusKind::Current);
+
+    // Missing hooks.json: agy never invokes the hook, so install is outdated.
+    fs::remove_file(&hooks_path).unwrap();
+    assert_eq!(agy_state(), IntegrationStatusKind::Outdated);
+
+    // Corrupt JSON.
+    fs::write(&hooks_path, "{not json").unwrap();
+    assert_eq!(agy_state(), IntegrationStatusKind::Outdated);
+
+    // Other named hook present, `herdr` missing (e.g. overwritten symlink).
+    fs::write(&hooks_path, r#"{"aict-guards":{"PreToolUse":[]}}"#).unwrap();
+    assert_eq!(agy_state(), IntegrationStatusKind::Outdated);
+
+    // Stale `herdr` block missing `SessionStart`.
+    let single_event_cmd = antigravity_cli_hook_command(&installed.hook_path, "session");
+    fs::write(
+        &hooks_path,
+        json!({
+            "aict-guards": {"PreToolUse": []},
+            "herdr": {
+                "PreInvocation": [{"type": "command", "command": single_event_cmd, "timeout": 10}]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(agy_state(), IntegrationStatusKind::Outdated);
+
+    // Reinstall restores `herdr` with both events while keeping sibling hooks.
+    install_antigravity_cli().unwrap();
+    assert_eq!(agy_state(), IntegrationStatusKind::Current);
+    let hooks_file: Value =
+        serde_json::from_str(&fs::read_to_string(&hooks_path).unwrap()).unwrap();
+    assert!(hooks_file.get("aict-guards").is_some());
+    assert!(hooks_file["herdr"].get("SessionStart").is_some());
+    assert!(hooks_file["herdr"].get("PreInvocation").is_some());
+
+    clear_integration_path_env();
     let _ = fs::remove_dir_all(base);
 }
 

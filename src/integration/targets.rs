@@ -1645,7 +1645,7 @@ pub(crate) fn antigravity_cli_hook_command(hook_path: &Path, action: &str) -> St
 ///
 /// Every event Herdr registers takes a flat handler list; the `matcher`/`hooks`
 /// group is only valid for the tool events, which Herdr does not use.
-fn antigravity_cli_hook_block(hook_path: &Path) -> Value {
+pub(super) fn antigravity_cli_hook_block(hook_path: &Path) -> Value {
     let mut block = Map::new();
     for (event, action) in ANTIGRAVITY_CLI_HOOK_EVENTS {
         let handler = json!({

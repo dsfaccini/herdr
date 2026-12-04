@@ -413,6 +413,20 @@ fn grok_hook_config_is_valid(hook_path: &Path) -> bool {
         .is_some_and(|config| config == super::targets::grok_hook_config(hook_path))
 }
 
+/// Whether `hooks.json` exists and its Herdr-owned named hook block matches
+/// what the installed integration registers. Sibling named hooks are untouched.
+fn antigravity_cli_hook_config_is_valid(hook_path: &Path) -> bool {
+    let Some(config_dir) = hook_path.parent().and_then(Path::parent) else {
+        return false;
+    };
+    let config_path = config_dir.join("hooks.json");
+    fs::read_to_string(config_path)
+        .ok()
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+        .and_then(|hooks| hooks.get(super::ANTIGRAVITY_CLI_HOOK_BLOCK_NAME).cloned())
+        .is_some_and(|block| block == super::targets::antigravity_cli_hook_block(hook_path))
+}
+
 fn opencode_tui_integration_is_valid(plugin_path: &Path, expected_version: u32) -> bool {
     let Some(config_dir) = plugin_path.parent().and_then(Path::parent) else {
         return false;
@@ -475,6 +489,12 @@ pub(crate) fn integration_status_at(
     if target == crate::api::schema::IntegrationTarget::Grok
         && state == super::IntegrationStatusKind::Current
         && !grok_hook_config_is_valid(&path)
+    {
+        state = super::IntegrationStatusKind::Outdated;
+    }
+    if target == crate::api::schema::IntegrationTarget::AntigravityCli
+        && state == super::IntegrationStatusKind::Current
+        && !antigravity_cli_hook_config_is_valid(&path)
     {
         state = super::IntegrationStatusKind::Outdated;
     }
