@@ -529,6 +529,40 @@ fn close_confirmation_error_becomes_client_owned_overlay_and_stable_workspace_cl
 }
 
 #[test]
+fn unfocused_tab_labels_use_text_colors() {
+    let mut snapshot = snapshot();
+    snapshot.tabs.extend(
+        [("named", true), ("plain", false)]
+            .into_iter()
+            .enumerate()
+            .map(|(index, (label, custom_label))| ClientShellTab {
+                tab_id: format!("tab_{}", index + 2),
+                workspace_id: "ws_1".into(),
+                number: index + 2,
+                label: label.into(),
+                custom_label,
+                zoomed: false,
+                focused: false,
+                agent_status: AgentStatus::Idle,
+            }),
+    );
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+    let palette = state.config.palette.clone();
+
+    let frame = state.compose(120, 20).expect("tab bar");
+    for (label, color) in [("named", palette.text), ("plain", palette.subtext0)] {
+        let (x, y) = cell_symbol_position(&frame, Rect::new(0, 0, frame.width, 1), label);
+        assert_eq!(
+            frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)].fg,
+            crate::protocol::color_to_u32(color),
+            "{label}"
+        );
+    }
+}
+
+#[test]
 fn tab_bar_marks_tabs_whose_agents_need_attention() {
     let mut snapshot = snapshot();
     snapshot.tabs[0].label = "here".into();
