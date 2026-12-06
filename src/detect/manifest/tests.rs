@@ -943,16 +943,48 @@ fn antigravity_working_detected_above_checklist_tasks_and_custom_statusline() {
     assert_eq!(queued_detection.state, AgentState::Working);
     assert!(queued_detection.visible_working);
 
-    let idle_with_tasks = "\
-All done.
+    let running_subagent = "\
+Committed 01466c0 and waiting for review.
 ────────────────────────────────────────
 >
 ────────────────────────────────────────
-  ● Agent(box-inspector) · Gemini 4 Neon  Running command · 2m1s
+  ● [16:16:33] npm run dev running
+  ● Agent(box-inspector: CE Tooling Reviewer) · Gemini 4 Neon  Running command · 2m1s
 ────────────────────────────────────────
   📁 /home/agent/ai-coding-tools  |  🤖 Gemini 4 Neon (High)  |  🔋 ████████▎  83%
   🌿 main 📄1m  |  📝 139.5K  |  🔑 e5b5a917
 ";
-    let idle_detection = crate::detect::detect_agent(Some(Agent::Antigravity), idle_with_tasks);
-    assert_eq!(idle_detection.state, AgentState::Idle);
+    let subagent_detection =
+        crate::detect::detect_agent(Some(Agent::Antigravity), running_subagent);
+    assert_eq!(subagent_detection.state, AgentState::Working);
+    assert!(subagent_detection.visible_working);
+
+    let idle_with_shell_task = "\
+All done.
+────────────────────────────────────────
+>
+────────────────────────────────────────
+  ● [16:16:33] npm run dev running
+────────────────────────────────────────
+  📁 /home/agent/ai-coding-tools  |  🤖 Gemini 4 Neon (High)  |  🔋 ████████▎  83%
+  🌿 main 📄1m  |  📝 139.5K  |  🔑 e5b5a917
+";
+    let shell_task_detection =
+        crate::detect::detect_agent(Some(Agent::Antigravity), idle_with_shell_task);
+    assert_eq!(shell_task_detection.state, AgentState::Idle);
+
+    let idle_with_subagent_mentioned_in_transcript = "\
+Saw this row earlier:
+  ● Agent(box-inspector: CE Tooling Reviewer) · Gemini 4 Neon  Running command · 2m1s
+────────────────────────────────────────
+>
+────────────────────────────────────────
+  📁 /home/agent/ai-coding-tools  |  🤖 Gemini 4 Neon (High)  |  🔋 ████████▎  83%
+  🌿 main 📄1m  |  📝 139.5K  |  🔑 e5b5a917
+";
+    let transcript_detection = crate::detect::detect_agent(
+        Some(Agent::Antigravity),
+        idle_with_subagent_mentioned_in_transcript,
+    );
+    assert_eq!(transcript_detection.state, AgentState::Idle);
 }

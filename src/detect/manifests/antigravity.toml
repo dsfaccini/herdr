@@ -1,5 +1,5 @@
 id = "agy"
-version = "2026.12.06.1"
+version = "2026.12.06.2"
 min_engine_version = 1
 updated_at = "2026-12-06T00:00:00Z"
 aliases = ["antigravity", "antigravity-cli"]
@@ -26,9 +26,11 @@ aliases = ["antigravity", "antigravity-cli"]
 # queued user prompt also shows "▸ ... (alt+m to send immediately)" directly
 # above the prompt box.
 #
-# Background tasks and subagents show "· N task(s)" in the footer and a task
-# panel under the prompt box. Once the agent is back at its prompt they do
-# not count as working.
+# Background tasks and subagents show in a task panel directly under the prompt
+# box ("● Agent(...) · <model> ..." for running subagents, "● [HH:MM:SS] ..."
+# for background shell commands). Running subagents keep the session working
+# while waiting at the ">" prompt; background shell commands (such as daemons)
+# do not.
 
 [[rules]]
 id = "permission_prompt"
@@ -90,3 +92,11 @@ priority = 100
 region = "bottom_non_empty_lines(28)"
 visible_working = true
 line_regex = ['^\s*[\u2801-\u28FF]+\s+\S']
+
+[[rules]]
+id = "background_subagent_working"
+state = "working"
+priority = 95
+region = "bottom_non_empty_lines(18)"
+visible_working = true
+regex = ['(?m)^[ \t]*─{3,}[ \t]*\n[ \t]*>[^\n]*(?:\n(?:[^─\n][^\n]*|)){0,4}\n[ \t]*─{3,}[ \t]*\n(?:(?:[^─\n][^\n]*)?\n){0,8}[ \t]*●[ \t]+Agent\([^\n]+\)[ \t]+·[ \t]+\S']
