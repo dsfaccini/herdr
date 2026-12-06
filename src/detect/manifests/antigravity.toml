@@ -1,14 +1,14 @@
 id = "agy"
-version = "2026.10.05.1"
+version = "2026.12.06.1"
 min_engine_version = 1
-updated_at = "2026-10-05T00:00:00Z"
+updated_at = "2026-12-06T00:00:00Z"
 aliases = ["antigravity", "antigravity-cli"]
 
-# Evidence: Antigravity CLI 1.2.17 live pane reads, plus reporter captures
+# Evidence: Antigravity CLI 1.2.17–1.5.25 live pane reads, plus reporter captures
 # from 1.1.28 through 1.2.16.
 #
 # Dialogs replace the prompt box and end with a key-hint row directly above
-# the "esc to cancel" footer:
+# the "esc to cancel" footer (or a 2–3 line custom statusLine):
 #   permission: "↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
 #               "↑/↓ Navigate · tab Amend · f full diff"
 #   question:   "↑/↓ Navigate · enter Select · esc Skip"
@@ -17,10 +17,14 @@ aliases = ["antigravity", "antigravity-cli"]
 # Some captures hold only the two footer rows, so dialog rules must not
 # require the question text.
 #
-# Working turns draw a braille spinner followed by either an -ing word or a
-# thought summary above the prompt box, and the footer reads "esc to cancel"
-# directly under the prompt box's bottom border. The idle footer reads
-# "? for shortcuts".
+# Working turns draw a braille spinner followed by either an -ing word, a step
+# counter, or a thought summary above the checklist and prompt box. With a
+# multi-step checklist (up to 12 rows), queued prompt line, background task
+# panel, and custom 2–3 line statusLine below the prompt box, the spinner can
+# sit ~20–25 non-empty lines from the bottom, and the default "esc to cancel"
+# footer is replaced by the custom statusLine. While a turn is running, a
+# queued user prompt also shows "▸ ... (alt+m to send immediately)" directly
+# above the prompt box.
 #
 # Background tasks and subagents show "· N task(s)" in the footer and a task
 # panel under the prompt box. Once the agent is back at its prompt they do
@@ -30,7 +34,7 @@ aliases = ["antigravity", "antigravity-cli"]
 id = "permission_prompt"
 state = "blocked"
 priority = 300
-region = "bottom_non_empty_lines(2)"
+region = "bottom_non_empty_lines(6)"
 visible_blocker = true
 contains = ["navigate", "tab amend"]
 
@@ -38,7 +42,7 @@ contains = ["navigate", "tab amend"]
 id = "question_prompt"
 state = "blocked"
 priority = 290
-region = "bottom_non_empty_lines(2)"
+region = "bottom_non_empty_lines(6)"
 visible_blocker = true
 contains = ["navigate", "esc skip"]
 
@@ -46,7 +50,7 @@ contains = ["navigate", "esc skip"]
 id = "trust_prompt"
 state = "blocked"
 priority = 280
-region = "bottom_non_empty_lines(8)"
+region = "bottom_non_empty_lines(10)"
 visible_blocker = true
 contains = ["do you trust the contents of this project?", "yes, i trust this folder", "enter confirm"]
 
@@ -67,14 +71,22 @@ any = [
 id = "esc_cancel_footer_working"
 state = "working"
 priority = 110
-region = "bottom_non_empty_lines(2)"
+region = "bottom_non_empty_lines(6)"
 visible_working = true
 regex = ['(?m)^\s*─{3,}\s*esc to cancel\b']
+
+[[rules]]
+id = "queued_prompt_working"
+state = "working"
+priority = 105
+region = "bottom_non_empty_lines(16)"
+visible_working = true
+line_regex = ['^\s*▸\s+.*\(alt\+m to send immediately\)\s*$']
 
 [[rules]]
 id = "spinner_working"
 state = "working"
 priority = 100
-region = "bottom_non_empty_lines(12)"
+region = "bottom_non_empty_lines(28)"
 visible_working = true
 line_regex = ['^\s*[\u2801-\u28FF]+\s+\S']

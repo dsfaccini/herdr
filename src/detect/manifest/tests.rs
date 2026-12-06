@@ -907,3 +907,52 @@ contains = ["active"]
 "#;
     assert!(parse_manifest(manifest).is_err());
 }
+
+#[test]
+fn antigravity_working_detected_above_checklist_tasks_and_custom_statusline() {
+    let screen = "\
+⣟  1/6 steps · Module design maps core paths... 13s   1 artifact · /artifact to review
+  ⎿  ✓ Step 1
+     ● Step 2
+     ○ Step 3
+     ○ Step 4
+     ○ Step 5
+     ○ Step 6
+────────────────────────────────────────
+>
+────────────────────────────────────────
+  ● [16:16:33] python3 - <<'PY' running
+  ● Agent(box-inspector) · Gemini 4 Neon  Running command · 2m1s
+────────────────────────────────────────
+  📁 /home/agent/ai-coding-tools  |  🤖 Gemini 4 Neon (High)  |  🔋 ████████▎  83%
+  🌿 main 📄1m  |  📝 139.5K  |  🔑 e5b5a917
+";
+    let detection = crate::detect::detect_agent(Some(Agent::Antigravity), screen);
+    assert_eq!(detection.state, AgentState::Working);
+    assert!(detection.visible_working);
+
+    let queued_only = "\
+▸ btw lets also think about CE (alt+m to send immediately)
+────────────────────────────────────────
+>
+────────────────────────────────────────
+  📁 /home/agent/ai-coding-tools  |  🤖 Gemini 4 Neon (High)  |  🔋 ████████▎  83%
+  🌿 main 📄1m  |  📝 139.5K  |  🔑 e5b5a917
+";
+    let queued_detection = crate::detect::detect_agent(Some(Agent::Antigravity), queued_only);
+    assert_eq!(queued_detection.state, AgentState::Working);
+    assert!(queued_detection.visible_working);
+
+    let idle_with_tasks = "\
+All done.
+────────────────────────────────────────
+>
+────────────────────────────────────────
+  ● Agent(box-inspector) · Gemini 4 Neon  Running command · 2m1s
+────────────────────────────────────────
+  📁 /home/agent/ai-coding-tools  |  🤖 Gemini 4 Neon (High)  |  🔋 ████████▎  83%
+  🌿 main 📄1m  |  📝 139.5K  |  🔑 e5b5a917
+";
+    let idle_detection = crate::detect::detect_agent(Some(Agent::Antigravity), idle_with_tasks);
+    assert_eq!(idle_detection.state, AgentState::Idle);
+}
