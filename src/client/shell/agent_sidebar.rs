@@ -13,6 +13,7 @@ use super::*;
 pub(super) struct AgentRow {
     pub(super) pane_id: String,
     pub(super) status: crate::api::schema::AgentStatus,
+    pub(super) waiting_on_you: bool,
     pub(super) focused: bool,
     pub(super) rows: Vec<Vec<crate::ui::ResolvedToken>>,
 }
@@ -38,7 +39,10 @@ pub(super) fn ordered_agent_pane_ids(
     if sort == crate::config::AgentPanelSortConfig::Priority {
         agents.sort_by_key(|agent| {
             (
-                std::cmp::Reverse(status_priority(agent.agent_status)),
+                std::cmp::Reverse(effective_status_priority(
+                    agent.agent_status,
+                    agent.waiting_on_you,
+                )),
                 std::cmp::Reverse(agent.state_change_seq),
             )
         });
@@ -313,6 +317,7 @@ pub(super) fn agent_row(
     Some(AgentRow {
         pane_id: agent.pane_id.clone(),
         status: agent.agent_status,
+        waiting_on_you: agent.waiting_on_you,
         focused: agent.focused,
         rows,
     })
@@ -339,11 +344,19 @@ pub(super) fn render_agent_row(
             .fg(palette.subtext0)
             .add_modifier(Modifier::BOLD)
     };
-    let status_style = Style::default().fg(status_color(row.status, palette));
+    let status_style = Style::default().fg(effective_status_color(
+        row.status,
+        row.waiting_on_you,
+        palette,
+    ));
     let secondary = Style::default().fg(palette.overlay0);
     let icon = (
-        status_icon(row.status, config.status_indicators),
-        Style::default().fg(status_color(row.status, palette)),
+        effective_status_icon(row.status, row.waiting_on_you, config.status_indicators),
+        Style::default().fg(effective_status_color(
+            row.status,
+            row.waiting_on_you,
+            palette,
+        )),
     );
     let rows = if row.rows.is_empty() {
         vec![vec![crate::ui::ResolvedToken {

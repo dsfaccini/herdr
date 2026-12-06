@@ -12,6 +12,7 @@ fn tab_overflow_controls_scroll_the_client_owned_tab_bar() {
         zoomed: false,
         focused: false,
         agent_status: AgentStatus::Idle,
+        waiting_on_you: false,
     }));
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot));
@@ -71,6 +72,7 @@ fn focused_last_overflow_tab_shows_its_full_label() {
             zoomed: false,
             focused: index == 7,
             agent_status: AgentStatus::Idle,
+            waiting_on_you: false,
         })
         .collect();
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -544,6 +546,7 @@ fn unfocused_tab_labels_use_text_colors() {
                 zoomed: false,
                 focused: false,
                 agent_status: AgentStatus::Idle,
+                waiting_on_you: false,
             }),
     );
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -585,6 +588,7 @@ fn tab_bar_marks_tabs_whose_agents_need_attention() {
             zoomed: false,
             focused: false,
             agent_status,
+            waiting_on_you: false,
         }),
     );
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -649,5 +653,135 @@ fn tab_bar_marks_tabs_whose_agents_need_attention() {
         icon_cell(&frame, "● asks").fg,
         crate::protocol::color_to_u32(palette.overlay0),
         "a disconnected endpoint dims its tab icons"
+    );
+}
+
+#[test]
+fn waiting_on_you_uses_peach_dot_and_blocked_beats_waiting_on_you() {
+    let mut snapshot = snapshot();
+    snapshot.tabs[0].label = "idle-woy".into();
+    snapshot.tabs[0].agent_status = AgentStatus::Idle;
+    snapshot.tabs[0].waiting_on_you = true;
+    snapshot.tabs.extend(
+        [
+            ("run-woy", AgentStatus::Working, true),
+            ("done-woy", AgentStatus::Done, true),
+            ("ask-woy", AgentStatus::Blocked, true),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(
+            |(index, (label, agent_status, waiting_on_you))| ClientShellTab {
+                tab_id: format!("tab_{}", index + 2),
+                workspace_id: "ws_1".into(),
+                number: index + 2,
+                label: label.into(),
+                custom_label: true,
+                zoomed: false,
+                focused: false,
+                agent_status,
+                waiting_on_you,
+            },
+        ),
+    );
+    snapshot.workspaces[0].agent_status = AgentStatus::Working;
+    snapshot.workspaces[0].waiting_on_you = true;
+    snapshot.agents = vec![
+        ClientShellAgent {
+            pane_id: "pane_done".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_3".into(),
+            name: Some("done-agent".into()),
+            display_agent: None,
+            agent: Some("claude".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Done,
+            waiting_on_you: false,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        },
+        ClientShellAgent {
+            pane_id: "pane_woy".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_2".into(),
+            name: Some("woy-agent".into()),
+            display_agent: None,
+            agent: Some("agy".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Working,
+            waiting_on_you: true,
+            state_change_seq: 2,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        },
+        ClientShellAgent {
+            pane_id: "pane_blocked".into(),
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_4".into(),
+            name: Some("blocked-agent".into()),
+            display_agent: None,
+            agent: Some("claude".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Blocked,
+            waiting_on_you: true,
+            state_change_seq: 3,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        },
+    ];
+
+    let mut config = ClientShellConfig::from_config(&Config::default());
+    config.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot));
+    state.set_pane_surface(surface());
+    let frame = state.compose(120, 20).expect("shell with waiting-on-you");
+    let palette = state.config.palette.clone();
+    let bar = Rect::new(0, 0, frame.width, 1);
+
+    let icon_fg = |label: &str| {
+        let (x, y) = cell_symbol_position(&frame, bar, label);
+        frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)].fg
+    };
+
+    assert_eq!(
+        icon_fg("● idle-woy"),
+        crate::protocol::color_to_u32(palette.peach),
+        "idle tab with waiting-on-you shows peach dot"
+    );
+    assert_eq!(
+        icon_fg("● run-woy"),
+        crate::protocol::color_to_u32(palette.peach),
+        "working tab with waiting-on-you shows peach dot"
+    );
+    assert_eq!(
+        icon_fg("● done-woy"),
+        crate::protocol::color_to_u32(palette.peach),
+        "done tab with waiting-on-you shows peach dot"
+    );
+    assert_eq!(
+        icon_fg("● ask-woy"),
+        crate::protocol::color_to_u32(palette.red),
+        "blocked question beats waiting-on-you"
+    );
+
+    let ordered = crate::client::shell::agent_sidebar::ordered_agent_pane_ids(
+        state.snapshot.as_deref().expect("snapshot"),
+        crate::config::AgentPanelSortConfig::Priority,
+    );
+    assert_eq!(
+        ordered,
+        vec!["pane_blocked", "pane_woy", "pane_done"],
+        "priority orders blocked ahead of waiting-on-you ahead of done"
     );
 }

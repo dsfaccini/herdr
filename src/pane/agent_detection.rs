@@ -377,6 +377,32 @@ pub(super) fn codex_prompt_ready(content: &str) -> bool {
         && !recent.contains("Resumingsession")
 }
 
+/// Returns true when Claude Code's `waiting-on-you` AbovePrompt banner is visible
+/// near the bottom of the live terminal buffer (e.g. `1 waiting on you · <title>`).
+pub(super) fn claude_waiting_on_you_visible(content: &str) -> bool {
+    content
+        .lines()
+        .rev()
+        .filter(|line| !line.trim().is_empty())
+        .take(12)
+        .any(|line| {
+            let trimmed = line.trim_start();
+            let digit_len = trimmed.bytes().take_while(u8::is_ascii_digit).count();
+            if digit_len == 0 {
+                return false;
+            }
+            let count = &trimmed[..digit_len];
+            if count.bytes().all(|b| b == b'0') {
+                return false;
+            }
+            let rest = trimmed[digit_len..].trim_start();
+            let Some(after_label) = rest.strip_prefix("waiting on you") else {
+                return false;
+            };
+            after_label.trim_start().starts_with('·')
+        })
+}
+
 pub(super) fn observe_detection_content_change(bytes: &[u8], detection_content_seq: &AtomicU64) {
     if !bytes.is_empty() {
         detection_content_seq.fetch_add(1, Ordering::Relaxed);
@@ -703,5 +729,29 @@ mod tests {
         mark_detection_content_changed(&seq);
 
         assert_eq!(seq.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn claude_waiting_on_you_detects_live_above_prompt_banner() {
+        assert!(claude_waiting_on_you_visible(
+            "Working on tests...\n1 waiting on you · Plug in SD card show\n────────\n❯ "
+        ));
+        assert!(claude_waiting_on_you_visible(
+            "  2 waiting on you · Approve PR show   │ Waiting on you\n────────\n❯ "
+        ));
+        assert!(!claude_waiting_on_you_visible(
+            "0 waiting on you · nothing\n────────\n❯ "
+        ));
+        assert!(!claude_waiting_on_you_visible(
+            "The plugin shows waiting on you items.\n────────\n❯ "
+        ));
+        let buried = format!(
+            "1 waiting on you · Old line\n{}",
+            (0..15)
+                .map(|i| format!("line {i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(!claude_waiting_on_you_visible(&buried));
     }
 }

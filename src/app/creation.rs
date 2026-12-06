@@ -217,6 +217,12 @@ impl App {
             })
             .max_by_key(|(state, seen)| tab_attention_priority(*state, *seen))
             .unwrap_or((crate::detect::AgentState::Unknown, true));
+        let waiting_on_you = tab.panes.values().any(|pane| {
+            self.state
+                .terminals
+                .get(&pane.attached_terminal_id)
+                .is_some_and(crate::terminal::TerminalState::is_waiting_on_you)
+        });
         Some(crate::api::schema::TabInfo {
             tab_id: self.public_tab_id(ws_idx, tab_idx)?,
             workspace_id: self.public_workspace_id(ws_idx),
@@ -225,6 +231,7 @@ impl App {
             focused: self.state.active == Some(ws_idx) && ws.active_tab == tab_idx,
             pane_count: tab.panes.len(),
             agent_status: pane_agent_status(agg_state, seen),
+            waiting_on_you,
         })
     }
 
@@ -388,6 +395,14 @@ impl App {
     pub(super) fn workspace_info(&self, index: usize) -> crate::api::schema::WorkspaceInfo {
         let ws = &self.state.workspaces[index];
         let (agg_state, seen) = ws.aggregate_state(&self.state.terminals);
+        let waiting_on_you = ws.tabs.iter().any(|tab| {
+            tab.panes.values().any(|pane| {
+                self.state
+                    .terminals
+                    .get(&pane.attached_terminal_id)
+                    .is_some_and(crate::terminal::TerminalState::is_waiting_on_you)
+            })
+        });
         crate::api::schema::WorkspaceInfo {
             workspace_id: self.public_workspace_id(index),
             number: index + 1,
@@ -399,6 +414,7 @@ impl App {
                 crate::workspace::public_tab_id_for_number(&ws.id, ws.active_tab + 1)
             }),
             agent_status: pane_agent_status(agg_state, seen),
+            waiting_on_you,
             tokens: ws.metadata_tokens.values(),
             worktree: ws
                 .worktree_space()

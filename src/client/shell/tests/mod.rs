@@ -40,6 +40,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             worktree: None,
             focused: true,
             agent_status: AgentStatus::Idle,
+            waiting_on_you: false,
         }],
         tabs: vec![ClientShellTab {
             tab_id: "tab_1".into(),
@@ -50,6 +51,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             zoomed: false,
             focused: true,
             agent_status: AgentStatus::Idle,
+            waiting_on_you: false,
         }],
         panes: vec![ClientShellPane {
             pane_id: "pane_1".into(),

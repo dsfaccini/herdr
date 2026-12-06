@@ -1059,6 +1059,9 @@
             "tab_id": {
               "type": "string"
             },
+            "waiting_on_you": {
+              "type": "boolean"
+            },
             "workspace_id": {
               "type": "string"
             }
@@ -1112,6 +1115,9 @@
                 "pattern": "^[A-Za-z0-9_-]{1,32}$"
               },
               "type": "object"
+            },
+            "waiting_on_you": {
+              "type": "boolean"
             },
             "workspace_id": {
               "type": "string"
@@ -6660,6 +6666,9 @@
               },
               "type": "object"
             },
+            "waiting_on_you": {
+              "type": "boolean"
+            },
             "workspace_id": {
               "type": "string"
             }
@@ -10558,6 +10567,9 @@
             "tab_id": {
               "type": "string"
             },
+            "waiting_on_you": {
+              "type": "boolean"
+            },
             "workspace_id": {
               "type": "string"
             }
@@ -10611,6 +10623,9 @@
                 "pattern": "^[A-Za-z0-9_-]{1,32}$"
               },
               "type": "object"
+            },
+            "waiting_on_you": {
+              "type": "boolean"
             },
             "workspace_id": {
               "type": "string"

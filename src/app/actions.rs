@@ -1487,6 +1487,15 @@ impl AppState {
                 })
                 .into_iter()
                 .collect(),
+            AppEvent::WaitingOnYouObserved {
+                pane_id,
+                waiting_on_you,
+            } => self
+                .update_terminal_state(pane_id, |terminal| {
+                    terminal.observe_waiting_on_you(waiting_on_you)
+                })
+                .into_iter()
+                .collect(),
             AppEvent::StateChanged {
                 pane_id,
                 agent,

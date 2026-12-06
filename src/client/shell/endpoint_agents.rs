@@ -23,13 +23,21 @@ pub(super) fn render_collapsed(
             rect.width,
             &format!(
                 "{initial}{}",
-                status_icon(row.agent.status, config.status_indicators)
+                effective_status_icon(
+                    row.agent.status,
+                    row.agent.waiting_on_you,
+                    config.status_indicators
+                )
             ),
             Style::default()
                 .fg(if row.stale {
                     config.palette.overlay0
                 } else {
-                    status_color(row.agent.status, &config.palette)
+                    effective_status_color(
+                        row.agent.status,
+                        row.agent.waiting_on_you,
+                        &config.palette,
+                    )
                 })
                 .add_modifier(if row.stale {
                     Modifier::DIM

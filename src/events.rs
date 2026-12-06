@@ -91,6 +91,11 @@ pub enum AppEvent {
     },
     /// The current Codex input screen is visible during managed startup.
     CodexPromptObserved { pane_id: PaneId, ready: bool },
+    /// Whether the pane visibly shows a pending waiting-on-you banner.
+    WaitingOnYouObserved {
+        pane_id: PaneId,
+        waiting_on_you: bool,
+    },
     /// Fallback detector state changed in a pane.
     StateChanged {
         pane_id: PaneId,

@@ -132,6 +132,7 @@ pub struct TerminalState {
     pub detected_agent: Option<Agent>,
     pub fallback_state: AgentState,
     fallback_visible_blocker: bool,
+    detected_waiting_on_you: bool,
     fallback_observed_at: Option<Instant>,
     pub hook_authority: Option<HookAuthority>,
     pub agent_metadata: HashMap<String, AgentMetadata>,
@@ -172,6 +173,7 @@ impl TerminalState {
             detected_agent: None,
             fallback_state: AgentState::Unknown,
             fallback_visible_blocker: false,
+            detected_waiting_on_you: false,
             fallback_observed_at: None,
             hook_authority: None,
             agent_metadata: HashMap::new(),
@@ -447,6 +449,8 @@ impl TerminalState {
         self.fallback_visible_blocker = visible_blocker && fallback_state == AgentState::Blocked;
         self.fallback_observed_at = Some(now);
         if process_exited {
+            self.detected_waiting_on_you = false;
+            self.metadata_tokens.remove("waiting_on_you");
             if let Some(agent) = agent {
                 self.recent_agent_process_exit = Some(RecentAgentProcessExit {
                     agent,
@@ -2185,6 +2189,32 @@ impl TerminalState {
         }
         self.codex_prompt_ready = ready;
         Some(TerminalStateMutation::default())
+    }
+
+    pub fn observe_waiting_on_you(
+        &mut self,
+        waiting_on_you: bool,
+    ) -> Option<TerminalStateMutation> {
+        if (waiting_on_you && self.recent_agent_process_exit.is_some())
+            || self.detected_waiting_on_you == waiting_on_you
+        {
+            return None;
+        }
+        self.detected_waiting_on_you = waiting_on_you;
+        Some(TerminalStateMutation::default())
+    }
+
+    pub fn is_waiting_on_you(&self) -> bool {
+        self.detected_waiting_on_you || self.has_waiting_on_you_token()
+    }
+
+    fn has_waiting_on_you_token(&self) -> bool {
+        self.metadata_tokens
+            .get("waiting_on_you")
+            .is_some_and(|value| {
+                let trimmed = value.trim();
+                !trimmed.is_empty() && trimmed != "0" && !trimmed.eq_ignore_ascii_case("false")
+            })
     }
 
     pub fn managed_agent_kind(&self) -> Option<Agent> {
@@ -6416,5 +6446,46 @@ mod tests {
             terminal.hook_authority.as_ref().unwrap().source,
             "custom:pi"
         );
+    }
+
+    #[test]
+    fn waiting_on_you_combines_screen_and_metadata_token_and_clears_on_exit() {
+        let mut terminal = test_terminal();
+        let now = Instant::now();
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Working);
+        assert!(!terminal.is_waiting_on_you());
+
+        assert!(terminal.observe_waiting_on_you(true).is_some());
+        assert!(terminal.is_waiting_on_you());
+        assert!(terminal.observe_waiting_on_you(true).is_none());
+        assert!(terminal.observe_waiting_on_you(false).is_some());
+        assert!(!terminal.is_waiting_on_you());
+
+        let mut patch = HashMap::new();
+        patch.insert("waiting_on_you".into(), Some("2".into()));
+        assert!(terminal.metadata_tokens.patch(patch, None, now));
+        assert!(terminal.is_waiting_on_you());
+
+        let mut zero_patch = HashMap::new();
+        zero_patch.insert("waiting_on_you".into(), Some("0".into()));
+        assert!(terminal.metadata_tokens.patch(zero_patch, None, now));
+        assert!(!terminal.is_waiting_on_you());
+
+        let mut active_patch = HashMap::new();
+        active_patch.insert("waiting_on_you".into(), Some("1".into()));
+        terminal.metadata_tokens.patch(active_patch, None, now);
+        terminal.observe_waiting_on_you(true);
+        assert!(terminal.is_waiting_on_you());
+
+        terminal.set_detected_state_with_screen_signals_at(
+            Some(Agent::Claude),
+            AgentState::Idle,
+            false,
+            true,
+            false,
+            true,
+            now + Duration::from_secs(1),
+        );
+        assert!(!terminal.is_waiting_on_you());
     }
 }

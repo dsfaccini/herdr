@@ -95,6 +95,7 @@ pub(super) fn snapshot_with_completions(
                         is_linked_worktree: worktree.is_linked_worktree,
                     }),
                 agent_status: workspace.agent_status,
+                waiting_on_you: workspace.waiting_on_you,
             }
         })
         .collect();
@@ -118,6 +119,7 @@ pub(super) fn snapshot_with_completions(
                 custom_label: !state.is_auto_named(),
                 zoomed: state.zoomed,
                 agent_status: tab.agent_status,
+                waiting_on_you: tab.waiting_on_you,
             }
         })
         .collect();
@@ -169,6 +171,7 @@ pub(super) fn snapshot_with_completions(
                 terminal_title: agent.terminal_title,
                 terminal_title_stripped: agent.terminal_title_stripped,
                 agent_status: agent.agent_status,
+                waiting_on_you: agent.waiting_on_you,
                 state_change_seq: agent.state_change_seq,
                 state_labels,
                 tokens,

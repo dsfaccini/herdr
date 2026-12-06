@@ -186,6 +186,10 @@ fn project_aggregate_status(snapshot: &mut ClientShellSnapshot) {
         {
             tab.agent_status = status;
         }
+        tab.waiting_on_you |= snapshot
+            .agents
+            .iter()
+            .any(|agent| agent.tab_id == tab.tab_id && agent.waiting_on_you);
     }
     for workspace in &mut snapshot.workspaces {
         if let Some(status) = snapshot
@@ -197,6 +201,10 @@ fn project_aggregate_status(snapshot: &mut ClientShellSnapshot) {
         {
             workspace.agent_status = status;
         }
+        workspace.waiting_on_you |= snapshot
+            .agents
+            .iter()
+            .any(|agent| agent.workspace_id == workspace.workspace_id && agent.waiting_on_you);
     }
 }
 
@@ -219,6 +227,7 @@ mod tests {
             terminal_title: None,
             terminal_title_stripped: None,
             agent_status: status,
+            waiting_on_you: false,
             state_change_seq: sequence,
             state_labels: Vec::new(),
             tokens: Vec::new(),

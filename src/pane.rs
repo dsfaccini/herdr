@@ -35,11 +35,12 @@ mod terminal;
 mod xtgettcap;
 
 use self::agent_detection::{
-    codex_prompt_ready, decide_detection_screen_read, decide_screen_detection_publish,
-    detection_update_for_publish_with_osc, mark_detection_content_changed,
-    observe_detection_content_change, DetectionPublishDecision, DetectionScreenReadDecision,
-    DetectionScreenReadInput, DetectionTextCache, PendingIdleConfirmation,
-    ScreenDetectionPublishInput, AGENT_PENDING_IDLE_RECHECK, AGENT_STARTUP_GRACE_WINDOW,
+    claude_waiting_on_you_visible, codex_prompt_ready, decide_detection_screen_read,
+    decide_screen_detection_publish, detection_update_for_publish_with_osc,
+    mark_detection_content_changed, observe_detection_content_change, DetectionPublishDecision,
+    DetectionScreenReadDecision, DetectionScreenReadInput, DetectionTextCache,
+    PendingIdleConfirmation, ScreenDetectionPublishInput, AGENT_PENDING_IDLE_RECHECK,
+    AGENT_STARTUP_GRACE_WINDOW,
 };
 use self::background_agent::{AgentJobStatus, AgentJobTracker};
 #[cfg(test)]
@@ -330,6 +331,37 @@ async fn publish_codex_prompt_observation(
         .await
     {
         warn!(pane = pane_id.raw(), %err, "failed to deliver Codex prompt observation");
+    }
+}
+
+async fn publish_waiting_on_you_observation(
+    state_events: &mpsc::Sender<AppEvent>,
+    pane_id: PaneId,
+    agent: Option<Agent>,
+    content: &str,
+    detection: Option<&crate::detect::AgentDetection>,
+    process_exited: bool,
+    last_waiting_on_you: &mut bool,
+) {
+    let waiting_on_you = if process_exited || agent != Some(Agent::Claude) {
+        false
+    } else if detection.is_none() {
+        return;
+    } else {
+        claude_waiting_on_you_visible(content)
+    };
+    if waiting_on_you == *last_waiting_on_you {
+        return;
+    }
+    *last_waiting_on_you = waiting_on_you;
+    if let Err(err) = state_events
+        .send(AppEvent::WaitingOnYouObserved {
+            pane_id,
+            waiting_on_you,
+        })
+        .await
+    {
+        warn!(pane = pane_id.raw(), %err, "failed to deliver waiting-on-you observation");
     }
 }
 
@@ -965,6 +997,7 @@ fn spawn_basic_detection_task(
         let mut agent_startup_grace_until = None;
         let mut pending_idle = PendingIdleConfirmation::default();
         let mut last_codex_prompt_ready = false;
+        let mut last_waiting_on_you = false;
         let mut last_self_reported_shell_check = None;
         let mut agent_job = AgentJobTracker::default();
 
@@ -980,6 +1013,10 @@ fn spawn_basic_detection_task(
                     publish_codex_prompt_observation(
                         &state_events, pane_id, Some(Agent::Codex), "", None, false,
                         &mut last_codex_prompt_ready,
+                    ).await;
+                    publish_waiting_on_you_observation(
+                        &state_events, pane_id, None, "", None, true,
+                        &mut last_waiting_on_you,
                     ).await;
                     agent_presence = AgentDetectionPresence::from_agent(None);
                     state = AgentState::Unknown;
@@ -1101,6 +1138,18 @@ fn spawn_basic_detection_task(
                     if agent_changed {
                         pending_idle.clear();
                         last_codex_prompt_ready = false;
+                        if agent != Some(Agent::Claude) {
+                            publish_waiting_on_you_observation(
+                                &state_events,
+                                pane_id,
+                                agent,
+                                "",
+                                None,
+                                false,
+                                &mut last_waiting_on_you,
+                            )
+                            .await;
+                        }
                         last_screen_scan_detection_content_seq = None;
                         // A replacement agent must not inherit OSC evidence
                         // from the previous process; a first acquisition keeps
@@ -1193,6 +1242,16 @@ fn spawn_basic_detection_task(
                 screen_detection.as_ref(),
                 process_exited,
                 &mut last_codex_prompt_ready,
+            )
+            .await;
+            publish_waiting_on_you_observation(
+                &state_events,
+                pane_id,
+                agent,
+                content,
+                screen_detection.as_ref(),
+                process_exited,
+                &mut last_waiting_on_you,
             )
             .await;
             let Some(screen_detection) = screen_detection else {
@@ -2891,6 +2950,7 @@ impl PaneRuntime {
                 let mut agent_startup_grace_until = None;
                 let mut pending_idle = PendingIdleConfirmation::default();
                 let mut last_codex_prompt_ready = false;
+                let mut last_waiting_on_you = false;
                 let mut last_self_reported_shell_check = None;
                 let mut agent_job = AgentJobTracker::default();
 
@@ -2916,6 +2976,10 @@ impl PaneRuntime {
                             publish_codex_prompt_observation(
                                 &state_events, pane_id, Some(Agent::Codex), "", None, false,
                                 &mut last_codex_prompt_ready,
+                            ).await;
+                            publish_waiting_on_you_observation(
+                                &state_events, pane_id, None, "", None, true,
+                                &mut last_waiting_on_you,
                             ).await;
                             agent_presence = AgentDetectionPresence::from_agent(None);
                             state = AgentState::Unknown;
@@ -3073,6 +3137,18 @@ impl PaneRuntime {
                                 {
                                     pending_idle.clear();
                                     last_codex_prompt_ready = false;
+                                    if agent != Some(Agent::Claude) {
+                                        publish_waiting_on_you_observation(
+                                            &state_events,
+                                            pane_id,
+                                            agent,
+                                            "",
+                                            None,
+                                            false,
+                                            &mut last_waiting_on_you,
+                                        )
+                                        .await;
+                                    }
                                     last_screen_scan_detection_content_seq = None;
                                     // A replacement agent must not inherit OSC
                                     // evidence from the previous process; a first
@@ -3202,6 +3278,16 @@ impl PaneRuntime {
                         screen_detection.as_ref(),
                         process_exited,
                         &mut last_codex_prompt_ready,
+                    )
+                    .await;
+                    publish_waiting_on_you_observation(
+                        &state_events,
+                        pane_id,
+                        agent,
+                        content,
+                        screen_detection.as_ref(),
+                        process_exited,
+                        &mut last_waiting_on_you,
                     )
                     .await;
                     let Some(screen_detection) = screen_detection else {
@@ -6840,6 +6926,107 @@ mod tests {
         assert!(matches!(
             rx.recv().await,
             Some(AppEvent::CodexPromptObserved { ready: true, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn waiting_on_you_observation_tracks_banner_and_exits() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let pane_id = PaneId::from_raw(43);
+        let detection = crate::detect::AgentDetection {
+            state: AgentState::Working,
+            skip_state_update: false,
+            visible_idle: false,
+            visible_blocker: false,
+            visible_working: true,
+        };
+        let mut last_woy = false;
+        let banner = "1 waiting on you · Merge PR show\n────────\n❯ ";
+
+        publish_waiting_on_you_observation(
+            &tx,
+            pane_id,
+            Some(Agent::Claude),
+            banner,
+            Some(&detection),
+            false,
+            &mut last_woy,
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(AppEvent::WaitingOnYouObserved {
+                waiting_on_you: true,
+                ..
+            })
+        ));
+
+        // Skipped overlay (e.g. transcript viewer) keeps the prior state.
+        publish_waiting_on_you_observation(
+            &tx,
+            pane_id,
+            Some(Agent::Claude),
+            "Showing detailed transcript",
+            None,
+            false,
+            &mut last_woy,
+        )
+        .await;
+        assert!(rx.try_recv().is_err());
+
+        // Clearing the banner publishes false.
+        publish_waiting_on_you_observation(
+            &tx,
+            pane_id,
+            Some(Agent::Claude),
+            "────────\n❯ ",
+            Some(&detection),
+            false,
+            &mut last_woy,
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(AppEvent::WaitingOnYouObserved {
+                waiting_on_you: false,
+                ..
+            })
+        ));
+
+        // Process exit also clears an active banner.
+        publish_waiting_on_you_observation(
+            &tx,
+            pane_id,
+            Some(Agent::Claude),
+            banner,
+            Some(&detection),
+            false,
+            &mut last_woy,
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(AppEvent::WaitingOnYouObserved {
+                waiting_on_you: true,
+                ..
+            })
+        ));
+        publish_waiting_on_you_observation(
+            &tx,
+            pane_id,
+            Some(Agent::Claude),
+            banner,
+            Some(&detection),
+            true,
+            &mut last_woy,
+        )
+        .await;
+        assert!(matches!(
+            rx.recv().await,
+            Some(AppEvent::WaitingOnYouObserved {
+                waiting_on_you: false,
+                ..
+            })
         ));
     }
 }

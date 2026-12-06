@@ -164,7 +164,10 @@ fn sort_aggregate_rows(
         rows.sort_by_key(|row| {
             (
                 row.endpoint.stale(),
-                std::cmp::Reverse(status_priority(row.agent.agent_status)),
+                std::cmp::Reverse(effective_status_priority(
+                    row.agent.agent_status,
+                    row.agent.waiting_on_you,
+                )),
                 std::cmp::Reverse(row.recency),
             )
         });
@@ -256,7 +259,10 @@ impl crate::agent_view_eval::AgentViewEntry for ClientAgentViewEntry<'_> {
     }
 
     fn attention(&self) -> u64 {
-        u64::from(status_priority(self.agent.agent_status))
+        u64::from(effective_status_priority(
+            self.agent.agent_status,
+            self.agent.waiting_on_you,
+        ))
     }
 }
 

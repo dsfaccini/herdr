@@ -109,10 +109,18 @@ fn render_header_status(
         name_width.min(3),
         &format!(
             " {} ",
-            status_icon(workspace.agent_status, config.status_indicators)
+            effective_status_icon(
+                workspace.agent_status,
+                workspace.waiting_on_you,
+                config.status_indicators
+            )
         ),
         Style::default()
-            .fg(status_color(workspace.agent_status, palette))
+            .fg(effective_status_color(
+                workspace.agent_status,
+                workspace.waiting_on_you,
+                palette,
+            ))
             .bg(palette.panel_bg),
     );
     put_text(
@@ -705,12 +713,20 @@ fn mobile_items(
                     Line::from(vec![
                         Span::styled("  ", Style::default().bg(background)),
                         Span::styled(
-                            status_icon(agent.agent_status, config.status_indicators),
+                            effective_status_icon(
+                                agent.agent_status,
+                                agent.waiting_on_you,
+                                config.status_indicators,
+                            ),
                             Style::default()
                                 .fg(if endpoint.stale() {
                                     palette.overlay0
                                 } else {
-                                    status_color(agent.agent_status, palette)
+                                    effective_status_color(
+                                        agent.agent_status,
+                                        agent.waiting_on_you,
+                                        palette,
+                                    )
                                 })
                                 .bg(background)
                                 .add_modifier(dim),
@@ -819,7 +835,7 @@ fn mobile_items(
             let status = if endpoint.stale() {
                 palette.overlay0
             } else {
-                status_color(workspace.agent_status, palette)
+                effective_status_color(workspace.agent_status, workspace.waiting_on_you, palette)
             };
             let stale_detail = if endpoint.stale() {
                 format!(" · {}", mobile_endpoint_state(endpoint.status))
@@ -837,7 +853,11 @@ fn mobile_items(
                                 .add_modifier(dim),
                         ),
                         Span::styled(
-                            status_icon(workspace.agent_status, config.status_indicators),
+                            effective_status_icon(
+                                workspace.agent_status,
+                                workspace.waiting_on_you,
+                                config.status_indicators,
+                            ),
                             Style::default().fg(status).bg(background).add_modifier(dim),
                         ),
                         Span::styled(" ", Style::default().bg(background)),

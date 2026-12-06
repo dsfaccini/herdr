@@ -98,8 +98,12 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x.saturating_add(2),
             rect.y,
             rect.width.saturating_sub(2),
-            status_icon(status, config.status_indicators),
-            Style::default().fg(status_color(status, palette)),
+            effective_status_icon(status, workspace.waiting_on_you, config.status_indicators),
+            Style::default().fg(effective_status_color(
+                status,
+                workspace.waiting_on_you,
+                palette,
+            )),
         );
         hits.workspaces.push(WorkspaceHit {
             rect,
@@ -165,8 +169,16 @@ pub(crate) fn render_collapsed_sidebar(
             rect.x.saturating_add(2),
             rect.y,
             rect.width.saturating_sub(2),
-            status_icon(agent.agent_status, config.status_indicators),
-            Style::default().fg(status_color(agent.agent_status, palette)),
+            effective_status_icon(
+                agent.agent_status,
+                agent.waiting_on_you,
+                config.status_indicators,
+            ),
+            Style::default().fg(effective_status_color(
+                agent.agent_status,
+                agent.waiting_on_you,
+                palette,
+            )),
         );
         hits.agents.push((rect, pane_id));
     }
@@ -243,15 +255,12 @@ pub(crate) fn render_sidebar(
                 .workspaces
                 .get(entry.index)
                 .map(|workspace| {
-                    workspace_rows(
-                        workspace,
-                        displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
-                        entry.indented,
-                        &config.spaces,
-                    )
-                    .len()
-                    .max(1)
-                    .min(u16::MAX as usize) as u16
+                    let (status, _) =
+                        displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
+                    workspace_rows(workspace, status, entry.indented, &config.spaces)
+                        .len()
+                        .max(1)
+                        .min(u16::MAX as usize) as u16
                 })
                 .unwrap_or(1)
         })
@@ -304,7 +313,7 @@ pub(crate) fn render_sidebar(
             continue;
         };
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
-        let rows = workspace_rows(workspace, status, entry.indented, &config.spaces);
+        let rows = workspace_rows(workspace, status.0, entry.indented, &config.spaces);
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
@@ -634,30 +643,32 @@ pub(in crate::client::shell) fn displayed_workspace_status(
     snapshot: &ClientShellSnapshot,
     workspace: &ClientShellWorkspace,
     collapsed_groups: &HashSet<String>,
-) -> crate::api::schema::AgentStatus {
+) -> (crate::api::schema::AgentStatus, bool) {
     let Some(worktree) = workspace
         .worktree
         .as_ref()
         .filter(|worktree| !worktree.is_linked_worktree)
     else {
-        return workspace.agent_status;
+        return (workspace.agent_status, workspace.waiting_on_you);
     };
     if !collapsed_groups.contains(&worktree.key) {
-        return workspace.agent_status;
+        return (workspace.agent_status, workspace.waiting_on_you);
     }
-    snapshot
-        .workspaces
-        .iter()
-        .filter(|candidate| {
-            candidate.worktree.as_ref().is_some_and(|member| {
-                member.key == worktree.key
-                    && (member.is_linked_worktree
-                        || candidate.workspace_id == workspace.workspace_id)
-            })
+    let members = snapshot.workspaces.iter().filter(|candidate| {
+        candidate.worktree.as_ref().is_some_and(|member| {
+            member.key == worktree.key
+                && (member.is_linked_worktree || candidate.workspace_id == workspace.workspace_id)
         })
-        .map(|candidate| candidate.agent_status)
-        .max_by_key(|status| status_priority(*status))
-        .unwrap_or(workspace.agent_status)
+    });
+    let mut best_status = workspace.agent_status;
+    let mut any_waiting = workspace.waiting_on_you;
+    for candidate in members {
+        if status_priority(candidate.agent_status) > status_priority(best_status) {
+            best_status = candidate.agent_status;
+        }
+        any_waiting |= candidate.waiting_on_you;
+    }
+    (best_status, any_waiting)
 }
 
 pub(in crate::client::shell) fn workspace_rows(
@@ -692,7 +703,7 @@ pub(in crate::client::shell) fn workspace_rows(
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
-    status: crate::api::schema::AgentStatus,
+    (status, waiting_on_you): (crate::api::schema::AgentStatus, bool),
     indicators: crate::config::StatusIndicatorStyle,
     entry: &WorkspaceEntry,
     rows: Vec<Vec<crate::ui::ResolvedToken>>,
@@ -753,10 +764,10 @@ pub(in crate::client::shell) fn render_workspace_rows(
         let spans = crate::ui::resolved_token_spans(
             row,
             (
-                status_icon(status, indicators),
-                Style::default().fg(status_color(status, palette)),
+                effective_status_icon(status, waiting_on_you, indicators),
+                Style::default().fg(effective_status_color(status, waiting_on_you, palette)),
             ),
-            Style::default().fg(status_color(status, palette)),
+            Style::default().fg(effective_status_color(status, waiting_on_you, palette)),
             workspace_style,
             secondary_style,
             Style::default().fg(palette.overlay1),

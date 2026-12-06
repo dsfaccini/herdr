@@ -177,12 +177,20 @@ pub(super) fn render_collapsed(
                 rect.x.saturating_add(number_width),
                 rect.y,
                 rect.width.saturating_sub(number_width),
-                status_icon(workspace.agent_status, config.status_indicators),
+                effective_status_icon(
+                    workspace.agent_status,
+                    workspace.waiting_on_you,
+                    config.status_indicators,
+                ),
                 Style::default()
                     .fg(if stale {
                         palette.overlay0
                     } else {
-                        status_color(workspace.agent_status, palette)
+                        effective_status_color(
+                            workspace.agent_status,
+                            workspace.waiting_on_you,
+                            palette,
+                        )
                     })
                     .add_modifier(dim),
             );
@@ -314,14 +322,15 @@ pub(super) fn render_expanded(
                     .as_deref()
                     .and_then(|snapshot| {
                         let workspace = snapshot.workspaces.get(entry.index)?;
+                        let (status, _) = super::sidebar::displayed_workspace_status(
+                            snapshot,
+                            workspace,
+                            collapsed_groups,
+                        );
                         Some(
                             super::sidebar::workspace_rows(
                                 workspace,
-                                super::sidebar::displayed_workspace_status(
-                                    snapshot,
-                                    workspace,
-                                    collapsed_groups,
-                                ),
+                                status,
                                 entry.indented,
                                 &config.spaces,
                             )
@@ -449,7 +458,7 @@ pub(super) fn render_expanded(
                 );
                 let tokens = super::sidebar::workspace_rows(
                     workspace,
-                    status,
+                    status.0,
                     entry.indented,
                     &config.spaces,
                 );

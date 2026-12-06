@@ -124,12 +124,12 @@ pub(crate) fn render_tab_bar(
             right_padding = padding.saturating_sub(left) as usize,
         );
         put_text(buffer, rect.x, rect.y, rect.width, &text, style);
-        if shows_tab_status(tab.agent_status) && left < width {
+        if shows_tab_status(tab.agent_status, tab.waiting_on_you) && left < width {
             if let Some(cell) = buffer.cell_mut((rect.x + left, rect.y)) {
                 cell.set_fg(if stale {
                     palette.overlay0
                 } else {
-                    status_color(tab.agent_status, palette)
+                    effective_status_color(tab.agent_status, tab.waiting_on_you, palette)
                 });
                 // Every status color is close to the accent, so the focused tab's icon gets
                 // the unfocused tabs' background.
@@ -393,8 +393,12 @@ fn tab_label(tab: &ClientShellTab, config: &ClientShellConfig) -> String {
         tab.label.clone()
     };
     // An idle tab keeps the icon's column blank, so a status change never moves a tab.
-    let icon = if shows_tab_status(tab.agent_status) {
-        status_icon(tab.agent_status, config.status_indicators)
+    let icon = if shows_tab_status(tab.agent_status, tab.waiting_on_you) {
+        effective_status_icon(
+            tab.agent_status,
+            tab.waiting_on_you,
+            config.status_indicators,
+        )
     } else {
         " "
     };
@@ -402,12 +406,13 @@ fn tab_label(tab: &ClientShellTab, config: &ClientShellConfig) -> String {
 }
 
 /// A tab shows the states that ask for attention, so an idle tab keeps its plain label.
-fn shows_tab_status(status: crate::api::schema::AgentStatus) -> bool {
+fn shows_tab_status(status: crate::api::schema::AgentStatus, waiting_on_you: bool) -> bool {
     use crate::api::schema::AgentStatus;
-    matches!(
-        status,
-        AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
-    )
+    waiting_on_you
+        || matches!(
+            status,
+            AgentStatus::Blocked | AgentStatus::Working | AgentStatus::Done
+        )
 }
 
 #[cfg(test)]

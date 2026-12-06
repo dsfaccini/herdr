@@ -196,6 +196,23 @@ fn status_icon(
     }
 }
 
+fn effective_status_icon(
+    status: crate::api::schema::AgentStatus,
+    waiting_on_you: bool,
+    style: crate::config::StatusIndicatorStyle,
+) -> &'static str {
+    use crate::api::schema::AgentStatus;
+    use crate::config::StatusIndicatorStyle;
+    if waiting_on_you && status != AgentStatus::Blocked {
+        match style {
+            StatusIndicatorStyle::Dots => "●",
+            StatusIndicatorStyle::Symbols => "!",
+        }
+    } else {
+        status_icon(status, style)
+    }
+}
+
 fn status_dot(status: crate::api::schema::AgentStatus) -> &'static str {
     status_icon(status, crate::config::StatusIndicatorStyle::Dots)
 }
@@ -208,6 +225,17 @@ fn status_priority(status: crate::api::schema::AgentStatus) -> u8 {
         AgentStatus::Working => 2,
         AgentStatus::Idle => 1,
         AgentStatus::Unknown => 0,
+    }
+}
+
+fn effective_status_priority(status: crate::api::schema::AgentStatus, waiting_on_you: bool) -> u8 {
+    use crate::api::schema::AgentStatus;
+    if status == AgentStatus::Blocked {
+        5
+    } else if waiting_on_you {
+        4
+    } else {
+        status_priority(status)
     }
 }
 
@@ -233,6 +261,19 @@ fn status_color(
         AgentStatus::Done => palette.teal,
         AgentStatus::Idle => palette.green,
         AgentStatus::Unknown => palette.overlay0,
+    }
+}
+
+fn effective_status_color(
+    status: crate::api::schema::AgentStatus,
+    waiting_on_you: bool,
+    palette: &Palette,
+) -> ratatui::style::Color {
+    use crate::api::schema::AgentStatus;
+    if waiting_on_you && status != AgentStatus::Blocked {
+        palette.peach
+    } else {
+        status_color(status, palette)
     }
 }
 
