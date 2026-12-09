@@ -1789,30 +1789,49 @@ fn process_alive_for_shutdown(
     process_exists(pid)
 }
 
-fn wait_for_processes_to_exit(
-    pids: &[u32],
+/// One pane's session processes, as `shutdown_pane_sessions` signals them.
+struct PaneSession<'a> {
+    pane_id: PaneId,
     child_pid: u32,
-    child_wait_completed: Option<&AtomicBool>,
-    timeout: std::time::Duration,
-) -> bool {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let child_wait_completed =
-            child_wait_completed.is_some_and(|flag| flag.load(Ordering::Acquire));
-        if pids.iter().all(|pid| {
+    pids: Vec<u32>,
+    child_wait_completed: Option<&'a AtomicBool>,
+}
+
+impl<'a> PaneSession<'a> {
+    fn new(
+        pane_id: PaneId,
+        child_pid: u32,
+        child_wait_completed: Option<&'a AtomicBool>,
+    ) -> Option<Self> {
+        if child_pid == 0 {
+            return None;
+        }
+        let mut pids = crate::platform::session_processes(child_pid);
+        if pids.is_empty() {
+            pids.push(child_pid);
+        }
+        pids.sort_unstable();
+        pids.dedup();
+        Some(Self {
+            pane_id,
+            child_pid,
+            pids,
+            child_wait_completed,
+        })
+    }
+
+    fn exited(&self) -> bool {
+        let child_wait_completed = self
+            .child_wait_completed
+            .is_some_and(|flag| flag.load(Ordering::Acquire));
+        self.pids.iter().all(|pid| {
             !process_alive_for_shutdown(
                 *pid,
-                child_pid,
+                self.child_pid,
                 child_wait_completed,
                 crate::platform::process_exists,
             )
-        }) {
-            return true;
-        }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        })
     }
 }
 
@@ -1821,49 +1840,89 @@ fn shutdown_pane_processes(
     child_pid: u32,
     child_wait_completed: Option<&AtomicBool>,
 ) {
-    if child_pid == 0 {
-        return;
-    }
+    shutdown_pane_sessions(
+        PaneSession::new(pane_id, child_pid, child_wait_completed)
+            .into_iter()
+            .collect(),
+    );
+}
 
-    let mut pids = crate::platform::session_processes(child_pid);
-    if pids.is_empty() {
-        pids.push(child_pid);
-    }
-    pids.sort_unstable();
-    pids.dedup();
+const SHUTDOWN_ESCALATION: [(crate::platform::Signal, std::time::Duration); 3] = [
+    (
+        crate::platform::Signal::Hangup,
+        std::time::Duration::from_millis(250),
+    ),
+    (
+        crate::platform::Signal::Terminate,
+        std::time::Duration::from_millis(250),
+    ),
+    (
+        crate::platform::Signal::Kill,
+        std::time::Duration::from_millis(250),
+    ),
+];
 
-    for (signal, grace) in [
-        (
-            crate::platform::Signal::Hangup,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Terminate,
-            std::time::Duration::from_millis(250),
-        ),
-        (
-            crate::platform::Signal::Kill,
-            std::time::Duration::from_millis(250),
-        ),
-    ] {
-        crate::platform::signal_processes(&pids, signal);
-        if wait_for_processes_to_exit(&pids, child_pid, child_wait_completed, grace) {
-            info!(
-                pane = pane_id.raw(),
-                pid = child_pid,
-                ?signal,
-                "pane session terminated"
-            );
+fn shutdown_pane_sessions(sessions: Vec<PaneSession<'_>>) {
+    escalate_pane_sessions(
+        sessions,
+        &SHUTDOWN_ESCALATION,
+        crate::platform::signal_processes,
+        PaneSession::exited,
+    );
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Counts `escalate_pane_sessions` calls on this thread, so a test can tell one batched stop from one per pane.
+    static ESCALATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Sends each signal of `escalation` in turn. Each step signals every session still alive, then waits its grace
+/// period once for all of them, so the signal waits do not grow with the pane count.
+fn escalate_pane_sessions<'a>(
+    mut sessions: Vec<PaneSession<'a>>,
+    escalation: &[(crate::platform::Signal, std::time::Duration)],
+    signal_processes: impl Fn(&[u32], crate::platform::Signal),
+    exited: impl Fn(&PaneSession<'a>) -> bool,
+) {
+    #[cfg(test)]
+    ESCALATIONS.with(|count| count.set(count.get() + 1));
+    for &(signal, grace) in escalation {
+        if sessions.is_empty() {
             return;
+        }
+        for session in &sessions {
+            signal_processes(&session.pids, signal);
+        }
+        let deadline = std::time::Instant::now() + grace;
+        loop {
+            sessions.retain(|session| {
+                if !exited(session) {
+                    return true;
+                }
+                info!(
+                    pane = session.pane_id.raw(),
+                    pid = session.child_pid,
+                    ?signal,
+                    "pane session terminated"
+                );
+                false
+            });
+            if sessions.is_empty() || std::time::Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 
-    warn!(
-        pane = pane_id.raw(),
-        pid = child_pid,
-        pids = ?pids,
-        "pane session still alive after forced shutdown"
-    );
+    for session in sessions {
+        warn!(
+            pane = session.pane_id.raw(),
+            pid = session.child_pid,
+            pids = ?session.pids,
+            "pane session still alive after forced shutdown"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -2290,6 +2349,34 @@ fn publish_reported_cwd(
 }
 
 impl PaneRuntime {
+    /// Shuts down many runtimes with one signal escalation for all their sessions. Runtimes that preserve their
+    /// processes, as after a handoff, keep them.
+    pub fn shutdown_all(mut runtimes: Vec<PaneRuntime>) {
+        for runtime in &mut runtimes {
+            if let Some(handle) = runtime.detect_handle.take() {
+                handle.abort();
+            }
+            runtime.compression.abort();
+            runtime.io.shutdown();
+        }
+        shutdown_pane_sessions(
+            runtimes
+                .iter()
+                .filter(|runtime| !runtime.preserve_processes_on_drop)
+                .filter_map(|runtime| {
+                    PaneSession::new(
+                        runtime.pane_id,
+                        runtime.child_pid.load(Ordering::Acquire),
+                        runtime.child_wait_completed.as_deref(),
+                    )
+                })
+                .collect(),
+        );
+        for runtime in &mut runtimes {
+            runtime.preserve_processes_on_drop = true;
+        }
+    }
+
     pub fn shutdown(mut self) {
         if let Some(handle) = self.detect_handle.take() {
             handle.abort();
@@ -4634,6 +4721,140 @@ mod tests {
         *runtime.reported_cwd.lock().unwrap() = Some(cwd.clone());
 
         assert_eq!(runtime.follow_cwd(), Some(cwd));
+    }
+
+    #[test]
+    fn escalate_pane_sessions_signals_every_live_session_before_the_next_step() {
+        use crate::platform::Signal::{Hangup, Kill, Terminate};
+
+        let sent = std::cell::RefCell::new(Vec::new());
+        let exited = std::cell::RefCell::new(Vec::new());
+        let sessions = (1u32..=3)
+            .map(|pid| PaneSession {
+                pane_id: PaneId::from_raw(pid),
+                child_pid: pid,
+                pids: vec![pid],
+                child_wait_completed: None,
+            })
+            .collect();
+        let no_grace = std::time::Duration::ZERO;
+
+        // Session 2 exits on hangup; sessions 1 and 3 only on kill.
+        escalate_pane_sessions(
+            sessions,
+            &[(Hangup, no_grace), (Terminate, no_grace), (Kill, no_grace)],
+            |pids, signal| {
+                sent.borrow_mut().push((pids[0], signal));
+                if signal == Kill || pids[0] == 2 {
+                    exited.borrow_mut().push(pids[0]);
+                }
+            },
+            |session| exited.borrow().contains(&session.child_pid),
+        );
+
+        assert_eq!(
+            sent.into_inner(),
+            [
+                (1, Hangup),
+                (2, Hangup),
+                (3, Hangup),
+                (1, Terminate),
+                (3, Terminate),
+                (1, Kill),
+                (3, Kill),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_the_registry_stops_its_panes_and_keeps_preserved_ones() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-registry-drop-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        struct RemoveOnDrop(std::path::PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RemoveOnDrop(dir.clone());
+        let (events, _event_rx) = mpsc::channel(8);
+        let mut runtimes = Vec::new();
+        for (pane, ready) in (1u32..=3).zip(["ready-1", "ready-2", "ready-3"]) {
+            // Ignoring hangup keeps the preserved pane alive when its PTY closes.
+            let runtime = PaneRuntime::spawn_shell_command(
+                PaneId::from_raw(pane),
+                24,
+                80,
+                dir.clone(),
+                &format!("trap '' HUP TERM; : > {ready}; exec sleep 30"),
+                &PaneLaunchEnv::default(),
+                AgentDetection::Disabled,
+                0,
+                crate::terminal_theme::TerminalTheme::default(),
+                None,
+                events.clone(),
+                Arc::new(Notify::new()),
+                Arc::new(RenderSignal::new()),
+            )
+            .unwrap();
+            let ready = dir.join(ready);
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !ready.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("pane shell should set its trap");
+            runtimes.push(runtime);
+        }
+        runtimes[2].preserve_processes_on_drop = true;
+        let pids: Vec<u32> = runtimes
+            .iter()
+            .map(|runtime| runtime.child_pid().expect("pane should have a child"))
+            .collect();
+
+        let registry = crate::terminal::TerminalRuntimeRegistry::from(
+            runtimes
+                .into_iter()
+                .map(|runtime| {
+                    (
+                        crate::terminal::TerminalId::alloc(),
+                        crate::terminal::TerminalRuntime::test_from_pane(runtime),
+                    )
+                })
+                .collect::<std::collections::HashMap<_, _>>(),
+        );
+        // Dropped on this thread, so ESCALATIONS counts the drop's escalations. The pidfd waiters that reap the
+        // panes keep running on the other worker.
+        ESCALATIONS.with(|count| count.set(0));
+        tokio::task::block_in_place(|| drop(registry));
+        let escalations = ESCALATIONS.with(|count| count.get());
+
+        let preserved_alive = crate::platform::process_exists(pids[2]);
+        crate::platform::signal_processes(&pids[2..], crate::platform::Signal::Kill);
+        assert!(preserved_alive, "a preserved pane should keep its process");
+        assert_eq!(
+            escalations, 1,
+            "the registry should stop its panes in one escalation"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while pids[..2]
+                .iter()
+                .any(|pid| crate::platform::process_exists(*pid))
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("dropping the registry should stop every pane it does not preserve");
     }
 
     #[test]

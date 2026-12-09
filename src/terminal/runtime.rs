@@ -21,6 +21,13 @@ impl TerminalRuntime {
         self.0.shutdown();
     }
 
+    /// Shuts down many runtimes together, as `PaneRuntime::shutdown_all` does.
+    pub fn shutdown_all(runtimes: impl IntoIterator<Item = TerminalRuntime>) {
+        crate::pane::PaneRuntime::shutdown_all(
+            runtimes.into_iter().map(|runtime| runtime.0).collect(),
+        );
+    }
+
     #[cfg(unix)]
     pub fn duplicate_handoff_fd(&self) -> std::io::Result<std::os::fd::RawFd> {
         self.0.duplicate_handoff_fd()
@@ -649,6 +656,10 @@ impl TerminalRuntime {
         let (runtime, rx) =
             crate::pane::PaneRuntime::test_with_channel_capacity(cols, rows, capacity);
         (Self(runtime), rx)
+    }
+
+    pub(crate) fn test_from_pane(runtime: crate::pane::PaneRuntime) -> Self {
+        Self(runtime)
     }
 
     pub(crate) fn test_with_screen_bytes(cols: u16, rows: u16, bytes: &[u8]) -> Self {

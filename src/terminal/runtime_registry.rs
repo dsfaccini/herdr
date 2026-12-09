@@ -80,6 +80,14 @@ impl TerminalRuntimeRegistry {
     }
 }
 
+impl Drop for TerminalRuntimeRegistry {
+    // Dropped one by one, each runtime escalates its pane's signals in turn, up to 750 ms per pane: a server
+    // with 88 panes needs about 40 s to stop. Shut them down together.
+    fn drop(&mut self) {
+        TerminalRuntime::shutdown_all(self.runtimes.drain().map(|(_, runtime)| runtime));
+    }
+}
+
 impl From<HashMap<TerminalId, TerminalRuntime>> for TerminalRuntimeRegistry {
     fn from(runtimes: HashMap<TerminalId, TerminalRuntime>) -> Self {
         Self { runtimes }
