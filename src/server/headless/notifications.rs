@@ -323,12 +323,13 @@ impl HeadlessServer {
         });
         match &ev {
             AppEvent::TerminalBell { pane_id, count } => {
-                if !self.send_to_foreground_client(ServerMessage::TerminalBell { count: *count }) {
-                    debug!(
-                        pane = pane_id.raw(),
-                        count, "dropped terminal bell without a foreground client"
-                    );
-                }
+                // Pane BELs are dropped, never forwarded to the foreground client: agents
+                // ring them on completion and prompt, and the outer terminal's bell is
+                // not a notification channel David wants.
+                debug!(
+                    pane = pane_id.raw(),
+                    count, "dropped terminal bell"
+                );
                 false
             }
             AppEvent::ClipboardWrite { content } => {

@@ -7117,7 +7117,7 @@ fn client_config_reload_request_refreshes_attached_clients() {
 }
 
 #[test]
-fn terminal_bell_targets_foreground_client_only() {
+fn terminal_bell_is_dropped_for_all_clients() {
     let mut server = test_headless_server();
     let (background_tx, background_control_rx, _background_rx) = test_client_writer();
     let (foreground_tx, foreground_control_rx, _foreground_rx) = test_client_writer();
@@ -7150,14 +7150,12 @@ fn terminal_bell_targets_foreground_client_only() {
     });
 
     assert!(!changed);
-    match read_server_message(
+    assert!(
         foreground_control_rx
             .recv_timeout(Duration::from_millis(100))
-            .expect("foreground terminal bell message"),
-    ) {
-        ServerMessage::TerminalBell { count } => assert_eq!(count, 3),
-        other => panic!("expected terminal bell message, got {other:?}"),
-    }
+            .is_err(),
+        "foreground client should not receive terminal bells"
+    );
     assert!(
         background_control_rx
             .recv_timeout(Duration::from_millis(50))
