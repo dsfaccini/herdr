@@ -2180,7 +2180,18 @@ fn preserve_preview_channel_for_install(
 }
 
 /// Manual self-update command (`herdr update`).
-pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+pub fn self_update(_options: SelfUpdateOptions) -> Result<Version, String> {
+    // Fork builds (dsfaccini/herdr) update by bumping the pin in
+    // dsfaccini/ai-coding-tools (hetzner-box/herdr.pin) and rebuilding,
+    // never from the official distribution channel.
+    Err(
+        "self-update is disabled for fork builds; bump the herdr pin in dsfaccini/ai-coding-tools and rebuild"
+            .into(),
+    )
+}
+
+#[allow(dead_code)]
+fn self_update_inner(options: SelfUpdateOptions) -> Result<Version, String> {
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
