@@ -1472,3 +1472,94 @@ fn agent_wait_ignores_other_panes_and_errors_when_its_pane_closes() {
 
     cleanup_spawned_herdr(herdr, base);
 }
+
+#[test]
+fn agent_start_prompt_file_submits_the_file_once_the_agent_is_ready() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+    let bin = base.join("bin");
+    let captured_prompts = base.join("pi-prompts");
+    fs::create_dir_all(&bin).unwrap();
+    let fake_pi = bin.join("pi");
+    fs::write(
+        &fake_pi,
+        format!(
+            "#!/bin/sh\nexport HERDR_AGENT=pi\n'{0}' pane report-agent \"$HERDR_PANE_ID\" --source custom:fake-pi --agent pi --state idle >/dev/null\nwhile IFS= read -r prompt; do\n  printf '%s\\n' \"$prompt\" >> '{1}'\ndone\n",
+            env!("CARGO_BIN_EXE_herdr"),
+            captured_prompts.display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_pi, fs::Permissions::from_mode(0o755)).unwrap();
+    let prompt_file = base.join("brief.md");
+    fs::write(&prompt_file, "first prompt\n").unwrap();
+
+    let herdr = spawn_herdr_with_path(&config_home, &runtime_dir, &socket_path, Some(&bin));
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let missing = base.join("missing.md");
+    let rejected = run_cli(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "main",
+            "--kind",
+            "pi",
+            "--pane",
+            &pane_id,
+            "--prompt-file",
+            missing.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(rejected.status.code(), Some(1));
+    let error: serde_json::Value = serde_json::from_slice(&rejected.stderr).unwrap();
+    assert_eq!(error["error"]["code"], "agent_prompt_file_read_failed");
+    assert_eq!(
+        run_cli(&socket_path, &["agent", "get", "main"])
+            .status
+            .code(),
+        Some(1)
+    );
+
+    let started = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "start",
+            "main",
+            "--kind",
+            "pi",
+            "--pane",
+            &pane_id,
+            "--timeout",
+            "8000",
+            "--prompt-file",
+            prompt_file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(started["result"]["type"], "agent_started");
+    assert_eq!(started["result"]["agent"]["name"], "main");
+    assert_eq!(started["result"]["prompted"], true);
+    assert!(
+        wait_until(Duration::from_secs(5), Duration::from_millis(25), || {
+            fs::read_to_string(&captured_prompts).is_ok_and(|prompts| prompts == "first prompt\n")
+        }),
+        "prompts: {:?}",
+        fs::read_to_string(&captured_prompts)
+    );
+
+    cleanup_spawned_herdr(herdr, base);
+}

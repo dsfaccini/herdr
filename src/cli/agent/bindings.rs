@@ -60,6 +60,20 @@ fn validate_timeout(value: &str) -> Result<String, String> {
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn after_seq() -> Input<Option<u64>> {
+    Input::value("after-seq", "N", |slot, value| {
+        *slot = Some(super::super::parse_u64_flag("--after-seq", value)?);
+        Ok(())
+    })
+    .configure(|arg| arg.value_parser(clap::builder::ValueParser::new(validate_after_seq)))
+}
+
+fn validate_after_seq(value: &str) -> Result<String, String> {
+    super::super::parse_u64_flag("--after-seq", value)
+        .map(|_| value.to_owned())
+        .map_err(|error| error.to_string())
+}
+
 pub(crate) fn source() -> Input<ReadSource> {
     Input::value("source", "SOURCE", |slot, value| {
         *slot = parse_choice(READ_SOURCES, "read source", value)?;
@@ -189,6 +203,51 @@ cli_projection! {
     }
 }
 
+cli_projection! {
+    GetProjection for AgentTarget {
+        target => Field::new(String::new())
+            .input(target().configure(|arg| arg.required(false).allow_hyphen_values(false).conflicts_with("current")))
+            .input(Input::flag("current", |_, _| Ok(()))
+                .help("Show the agent in the calling pane (HERDR_PANE_ID)")),
+    }
+}
+
+/// `--current` resolves to `caller`, the calling pane, after Clap has checked the selector group.
+fn get_target(matches: &ArgMatches, caller: Option<&str>) -> Result<AgentTarget, ParseError> {
+    let mut params = GetProjection::from_matches(matches)?;
+    if matches.get_flag("current") {
+        params.target = caller
+            .map(crate::cli::normalize_pane_id)
+            .ok_or_else(|| ParseError::Usage("--current requires HERDR_PANE_ID".into()))?;
+    }
+    Ok(params)
+}
+
+/// CLI-only `agent wait` options; they never reach the `agent.wait` request.
+pub(crate) struct WaitOptions {
+    pub(crate) next: bool,
+}
+
+cli_projection! {
+    WaitOptionsProjection for WaitOptions {
+        next => Field::new(false).input(Input::flag("next", |slot, _| { *slot = true; Ok(()) })
+            .help("Match only a state change after this call (--after-seq with the agent's current state_change_seq)")
+            .configure(|arg| arg.conflicts_with("after-seq"))),
+    }
+}
+
+/// CLI-only `agent start` options; they never reach the `agent.start` request.
+pub(crate) struct StartOptions {
+    pub(crate) prompt_file: Option<String>,
+}
+
+cli_projection! {
+    StartOptionsProjection for StartOptions {
+        prompt_file => Field::new(None).input(optional_text("prompt-file", "PATH").path()
+            .help("Submit this file's text as the first prompt once the agent is ready; trailing newlines are dropped")),
+    }
+}
+
 pub(crate) struct Attach {
     pub(crate) target: String,
     pub(crate) takeover: bool,
@@ -231,9 +290,9 @@ pub(crate) enum Operation {
     Read(AgentReadParams),
     SendKeys(AgentSendKeysParams),
     Rename(AgentRenameParams),
-    Wait(AgentWaitParams),
+    Wait(AgentWaitParams, WaitOptions),
     Prompt(AgentPromptParams),
-    Start(AgentStartParams),
+    Start(AgentStartParams, StartOptions),
     Attach(Attach),
     Explain(Explain),
 }
@@ -247,7 +306,9 @@ pub(crate) fn command() -> Command {
         .about("Control and inspect agent panes")
         .subcommand_required(true)
         .subcommand(leaf("list", Vec::new(), "List agents"))
-        .subcommand(leaf("get", TargetProjection::arguments(), "Show an agent"))
+        .subcommand(leaf("get", GetProjection::arguments(), "Show an agent")
+            .override_usage("herdr agent get <TARGET>|--current")
+            .group(ArgGroup::new("get_target").args(["target", "current"]).required(true)))
         .subcommand(leaf("focus", TargetProjection::arguments(), "Focus an agent"))
         .subcommand(leaf("read", AgentReadProjection::arguments(), "Read agent terminal output")
             .override_usage("herdr agent read <TARGET> [OPTIONS]"))
@@ -257,15 +318,17 @@ pub(crate) fn command() -> Command {
             .override_usage("herdr agent rename <TARGET> <NAME>|--clear")
             .group(ArgGroup::new("rename").args(["name", "clear"]).required(true)))
         .subcommand(leaf("wait", AgentWaitProjection::arguments(), "Wait until an agent reaches one of the requested states")
+            .args(WaitOptionsProjection::arguments())
             .override_usage("herdr agent wait <TARGET> [OPTIONS]")
-            .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely."))
+            .after_help("Without --until, matches idle, done, or blocked. Use --until unknown explicitly when needed. Without --timeout, waits indefinitely. Without --after-seq or --next, a state that already matches returns at once; --next waits for the next matching state change. A server that ignores --after-seq is reported as agent_wait_after_seq_unsupported."))
         .subcommand(leaf("prompt", AgentPromptProjection::arguments(), "Submit a prompt to an agent")
             .args(AgentPromptWaitProjection::arguments().into_iter().map(|arg| arg.requires("wait")))
             .override_usage("herdr agent prompt <TARGET> <TEXT> [OPTIONS]")
             .after_help("If the agent is already blocked, submission is rejected with agent_blocked before any input is sent. When an accepted submission starts from another non-working state, --wait requires an observed working or blocked state within 5000ms; otherwise it returns agent_prompt_stalled. A caller timeout that expires first returns timeout. It then matches idle, done, or blocked by default, or any exact --until state. It does not track turns: if the agent is already working, that active turn's completion may match."))
         .subcommand(leaf("start", AgentStartProjection::arguments(), "Start a supported interactive agent in an existing pane")
+            .args(StartOptionsProjection::arguments())
             .override_usage("herdr agent start <NAME> --kind <KIND> --pane <ID> [OPTIONS] [-- [AGENT_ARG]...]")
-            .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input.\n\nnext: herdr agent prompt <TARGET> <TEXT> --wait"))
+            .after_help("The pane must be at its interactive shell prompt. Success means the expected agent was detected in the same terminal and is ready for input. With --prompt-file, the file is read before anything starts, and its text is submitted without waiting once the agent is ready; success adds result.prompted. A failed submission exits 1 with the prompt error and leaves the agent running.\n\nnext: herdr agent prompt <TARGET> <TEXT> --wait"))
         .subcommand(leaf("attach", AttachProjection::arguments(), "Attach directly to an agent terminal")
             .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
@@ -273,12 +336,20 @@ pub(crate) fn command() -> Command {
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {
+    from_matches_for_caller(matches, crate::cli::target::caller_pane_id().as_deref())
+}
+
+/// `caller` is the calling pane that `--current` selects.
+pub(crate) fn from_matches_for_caller(
+    matches: &ArgMatches,
+    caller: Option<&str>,
+) -> Result<Operation, ParseError> {
     let Some((name, matches)) = matches.subcommand() else {
         return Err(ParseError::Usage("missing agent command".into()));
     };
     Ok(match name {
         "list" => Operation::List,
-        "get" => Operation::Get(TargetProjection::from_matches(matches)?),
+        "get" => Operation::Get(get_target(matches, caller)?),
         "focus" => Operation::Focus(TargetProjection::from_matches(matches)?),
         "read" => {
             let mut params = AgentReadProjection::from_matches(matches)?;
@@ -287,7 +358,10 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         }
         "send-keys" => Operation::SendKeys(AgentSendKeysProjection::from_matches(matches)?),
         "rename" => Operation::Rename(AgentRenameProjection::from_matches(matches)?),
-        "wait" => Operation::Wait(AgentWaitProjection::from_matches(matches)?),
+        "wait" => Operation::Wait(
+            AgentWaitProjection::from_matches(matches)?,
+            WaitOptionsProjection::from_matches(matches)?,
+        ),
         "prompt" => {
             let mut params = AgentPromptProjection::from_matches(matches)?;
             if params.wait.is_some() {
@@ -295,7 +369,10 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
             }
             Operation::Prompt(params)
         }
-        "start" => Operation::Start(AgentStartProjection::from_matches(matches)?),
+        "start" => Operation::Start(
+            AgentStartProjection::from_matches(matches)?,
+            StartOptionsProjection::from_matches(matches)?,
+        ),
         "attach" => Operation::Attach(AttachProjection::from_matches(matches)?),
         "explain" => Operation::Explain(ExplainProjection::from_matches(matches)?),
         _ => return Err(ParseError::Usage(format!("unknown agent command: {name}"))),

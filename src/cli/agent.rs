@@ -56,9 +56,9 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Read(params) => agent_read(params),
         Operation::SendKeys(params) => agent_send_keys(params),
         Operation::Rename(params) => agent_rename(params),
-        Operation::Wait(params) => agent_wait(params),
+        Operation::Wait(params, options) => agent_wait(params, options),
         Operation::Prompt(params) => agent_prompt(params),
-        Operation::Start(params) => agent_start(params),
+        Operation::Start(params, options) => agent_start(params, options),
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
     }
@@ -250,7 +250,7 @@ fn matched_rule_region_preview<'a>(
         .filter(|preview| !preview.is_empty())
 }
 
-fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
+fn agent_start(params: AgentStartParams, options: bindings::StartOptions) -> std::io::Result<i32> {
     let AgentStartParams {
         name,
         kind,
@@ -258,6 +258,15 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
         args: agent_args,
         timeout_ms,
     } = params;
+    let prompt = match options
+        .prompt_file
+        .as_deref()
+        .map(read_prompt_file)
+        .transpose()
+    {
+        Ok(prompt) => prompt,
+        Err(error) => return super::print_response(&error),
+    };
     let Some(expected_kind) = crate::detect::parse_agent_label(&kind) else {
         eprintln!("unsupported interactive agent kind: {kind}");
         return Ok(2);
@@ -337,13 +346,68 @@ fn agent_start(params: AgentStartParams) -> std::io::Result<i32> {
     match waited {
         Ok(Ok(agent)) => {
             response["result"]["agent"] = agent;
-            super::print_response(&response)
+            match prompt {
+                Some(text) => prompt_started_agent(response, &name, text),
+                None => super::print_response(&response),
+            }
         }
         Ok(Err(error)) => super::print_response(&error),
         Err(err) => {
             print_agent_transport_error(err, "cli:agent:start", "agent_start_transport_failed")
         }
     }
+}
+
+/// Reads `--prompt-file` before `agent.start`, so an unusable file starts nothing.
+fn read_prompt_file(path: &str) -> Result<String, serde_json::Value> {
+    let text = std::fs::read_to_string(path).map_err(|err| {
+        cli_agent_error(
+            "cli:agent:start",
+            "agent_prompt_file_read_failed",
+            format!("failed to read prompt file {path}: {err}"),
+        )
+    })?;
+    let text = text.trim_end_matches(['\n', '\r']);
+    if text.is_empty() {
+        return Err(cli_agent_error(
+            "cli:agent:start",
+            "agent_prompt_file_empty",
+            format!("prompt file {path} is empty"),
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+/// Submits the `--prompt-file` text to the started agent without waiting. Its errors keep
+/// the `cli:agent:start:prompt` id, which tells them apart from a failed start.
+fn prompt_started_agent(
+    mut started: serde_json::Value,
+    name: &str,
+    text: String,
+) -> std::io::Result<i32> {
+    let request_id = "cli:agent:start:prompt";
+    let prompted = super::send_request(&Request {
+        id: request_id.into(),
+        method: Method::AgentPrompt(AgentPromptParams {
+            target: name.to_owned(),
+            text,
+            wait: None,
+        }),
+    });
+    let mut prompted = match prompted {
+        Ok(prompted) => prompted,
+        Err(err) => {
+            return print_agent_transport_error(err, request_id, "agent_prompt_transport_failed")
+        }
+    };
+    if prompted.get("error").is_some() {
+        let message = prompted["error"]["message"].as_str().unwrap_or_default();
+        prompted["error"]["message"] =
+            format!("agent {name} is started, but its prompt failed: {message}").into();
+        return super::print_response(&prompted);
+    }
+    started["result"]["prompted"] = serde_json::Value::Bool(true);
+    super::print_response(&started)
 }
 
 fn agent_list() -> std::io::Result<i32> {
@@ -383,11 +447,56 @@ fn agent_attach(params: bindings::Attach) -> std::io::Result<i32> {
     Ok(0)
 }
 
-fn agent_wait(params: AgentWaitParams) -> std::io::Result<i32> {
-    super::print_response(&super::send_request(&Request {
+fn agent_wait(mut params: AgentWaitParams, options: bindings::WaitOptions) -> std::io::Result<i32> {
+    if options.next {
+        let response = resolve_agent_target(&params.target, "cli:agent:wait")?;
+        if response.get("error").is_some() {
+            return super::print_response(&response);
+        }
+        let Some(seq) = response["result"]["agent"]["state_change_seq"].as_u64() else {
+            return super::print_response(&cli_agent_error(
+                "cli:agent:wait",
+                "agent_wait_after_seq_unsupported",
+                "server did not report the agent's state_change_seq, so --next cannot work",
+            ));
+        };
+        params.after_state_change_seq = Some(seq);
+    }
+    let after_state_change_seq = params.after_state_change_seq;
+    let response = super::send_request(&Request {
         id: "cli:agent:wait".into(),
         method: Method::AgentWait(params),
-    })?)
+    })?;
+    super::print_response(&agent_wait_after_seq_guard(
+        response,
+        after_state_change_seq,
+    ))
+}
+
+/// A server without `after_state_change_seq` ignores it and can report a match at or
+/// before the baseline; report that instead of a success the caller did not ask for.
+fn agent_wait_after_seq_guard(
+    response: serde_json::Value,
+    after_state_change_seq: Option<u64>,
+) -> serde_json::Value {
+    let Some(baseline) = after_state_change_seq else {
+        return response;
+    };
+    if response.get("error").is_some() {
+        return response;
+    }
+    let seq = response["result"]["agent"]["state_change_seq"].as_u64();
+    if seq.is_some_and(|seq| seq > baseline) {
+        return response;
+    }
+    let seq = seq.map_or_else(|| "none".to_owned(), |seq| seq.to_string());
+    cli_agent_error(
+        "cli:agent:wait",
+        "agent_wait_after_seq_unsupported",
+        format!(
+            "server ignored --after-seq {baseline}: it returned state_change_seq {seq}; update and restart the herdr server"
+        ),
+    )
 }
 
 fn wait_for_named_agent(
@@ -613,4 +722,75 @@ fn agent_read(params: AgentReadParams) -> std::io::Result<i32> {
         method: Method::AgentRead(params),
     })?;
     super::print_read_response(&response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{agent_wait_after_seq_guard, read_prompt_file};
+
+    fn waited(state_change_seq: u64) -> serde_json::Value {
+        serde_json::json!({
+            "id": "cli:agent:wait",
+            "result": {"type": "agent_info", "agent": {"agent_status": "idle", "state_change_seq": state_change_seq}}
+        })
+    }
+
+    #[test]
+    fn agent_wait_after_seq_guard_rejects_a_match_at_or_before_the_baseline() {
+        for seq in [4, 5] {
+            let guarded = agent_wait_after_seq_guard(waited(seq), Some(5));
+            assert_eq!(guarded["id"], "cli:agent:wait");
+            assert_eq!(guarded["error"]["code"], "agent_wait_after_seq_unsupported");
+            assert!(guarded.get("result").is_none());
+        }
+        let missing = serde_json::json!({"id": "cli:agent:wait", "result": {"agent": {}}});
+        assert_eq!(
+            agent_wait_after_seq_guard(missing, Some(0))["error"]["code"],
+            "agent_wait_after_seq_unsupported"
+        );
+        assert_eq!(agent_wait_after_seq_guard(waited(6), Some(5)), waited(6));
+        assert_eq!(agent_wait_after_seq_guard(waited(5), None), waited(5));
+        let timeout = serde_json::json!({"id": "cli:agent:wait", "error": {"code": "timeout", "message": "m"}});
+        assert_eq!(
+            agent_wait_after_seq_guard(timeout.clone(), Some(5)),
+            timeout
+        );
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn prompt_file_must_be_readable_and_non_empty() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = TempDir(
+            std::env::temp_dir().join(format!("herdr-prompt-file-{}-{nanos}", std::process::id())),
+        );
+        std::fs::create_dir(&dir.0).unwrap();
+        let path = |name: &str| dir.0.join(name).to_string_lossy().into_owned();
+
+        let missing = read_prompt_file(&path("missing.md")).unwrap_err();
+        assert_eq!(missing["id"], "cli:agent:start");
+        assert_eq!(missing["error"]["code"], "agent_prompt_file_read_failed");
+
+        std::fs::write(path("blank.md"), "\n\r\n").unwrap();
+        assert_eq!(
+            read_prompt_file(&path("blank.md")).unwrap_err()["error"]["code"],
+            "agent_prompt_file_empty"
+        );
+
+        std::fs::write(path("brief.md"), "  line one\n\nline two\r\n\n").unwrap();
+        assert_eq!(
+            read_prompt_file(&path("brief.md")).unwrap(),
+            "  line one\n\nline two"
+        );
+    }
 }

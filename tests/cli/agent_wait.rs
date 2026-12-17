@@ -198,3 +198,95 @@ fn agent_wait_exits_when_done_status_matches() {
 
     cleanup_spawned_herdr(herdr, base);
 }
+
+#[test]
+fn agent_wait_after_seq_and_next_match_only_newer_state_changes_of_the_current_agent() {
+    let base = unique_test_dir();
+    let config_home = base.join("config");
+    let runtime_dir = base.join("runtime");
+    let socket_path = runtime_dir.join("herdr.sock");
+
+    let herdr = spawn_herdr(&config_home, &runtime_dir, &socket_path);
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+
+    let created = run_cli_json(
+        &socket_path,
+        &["workspace", "create", "--cwd", base.to_str().unwrap()],
+    );
+    let pane_id = created["result"]["root_pane"]["pane_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let report = |state: &str| {
+        let reported = run_cli(
+            &socket_path,
+            &[
+                "pane",
+                "report-agent",
+                &pane_id,
+                "--source",
+                "custom:test",
+                "--agent",
+                "pi",
+                "--state",
+                state,
+            ],
+        );
+        assert!(reported.status.success(), "report {state}: {reported:?}");
+    };
+    report("idle");
+    let current = Command::new(env!("CARGO_BIN_EXE_herdr"))
+        .args(["agent", "get", "--current"])
+        .env("HERDR_SOCKET_PATH", &socket_path)
+        .env("HERDR_PANE_ID", &pane_id)
+        .output()
+        .unwrap();
+    let current = parse_cli_json_output(&["agent", "get", "--current"], current);
+    assert_eq!(current["result"]["agent"]["pane_id"], pane_id.as_str());
+    let settled = current["result"]["agent"]["state_change_seq"]
+        .as_u64()
+        .unwrap();
+    let after_seq = settled.to_string();
+
+    for args in [
+        vec!["agent", "wait", &pane_id, "--next", "--timeout", "300"],
+        vec![
+            "agent",
+            "wait",
+            &pane_id,
+            "--after-seq",
+            &after_seq,
+            "--timeout",
+            "300",
+        ],
+    ] {
+        let waited = run_cli(&socket_path, &args);
+        assert_eq!(waited.status.code(), Some(1), "{args:?}");
+        let error: serde_json::Value = serde_json::from_slice(&waited.stderr).unwrap();
+        assert_eq!(error["error"]["code"], "timeout", "{args:?}");
+    }
+
+    report("working");
+    report("idle");
+    let waited = run_cli_json(
+        &socket_path,
+        &[
+            "agent",
+            "wait",
+            &pane_id,
+            "--after-seq",
+            &after_seq,
+            "--timeout",
+            "5000",
+        ],
+    );
+    assert_eq!(waited["result"]["agent"]["agent_status"], "idle");
+    assert!(
+        waited["result"]["agent"]["state_change_seq"]
+            .as_u64()
+            .unwrap()
+            > settled
+    );
+
+    cleanup_spawned_herdr(herdr, base);
+}

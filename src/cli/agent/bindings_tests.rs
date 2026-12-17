@@ -3,10 +3,15 @@ use crate::api::schema::{Method, Request};
 use crate::cli::projection::{self, ParseError};
 
 fn parse(args: &[&str]) -> Result<Operation, ParseError> {
+    parse_with_caller(args, None)
+}
+
+/// `caller` stands in for HERDR_PANE_ID, which the test process may inherit.
+fn parse_with_caller(args: &[&str], caller: Option<&str>) -> Result<Operation, ParseError> {
     projection::parse(
         super::command(),
         &args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>(),
-        bindings::from_matches,
+        |matches| bindings::from_matches_for_caller(matches, caller),
     )
 }
 
@@ -17,9 +22,9 @@ fn params(args: &[&str]) -> serde_json::Value {
         Operation::Read(params) => Method::AgentRead(params),
         Operation::SendKeys(params) => Method::AgentSendKeys(params),
         Operation::Rename(params) => Method::AgentRename(params),
-        Operation::Wait(params) => Method::AgentWait(params),
+        Operation::Wait(params, _) => Method::AgentWait(params),
         Operation::Prompt(params) => Method::AgentPrompt(params),
-        Operation::Start(params) => Method::AgentStart(params),
+        Operation::Start(params, _) => Method::AgentStart(params),
         _ => panic!("expected API params"),
     };
     serde_json::to_value(Request {
@@ -211,4 +216,87 @@ fn agent_projection_clap_relations_and_help_before_transport() {
             leaf.get_name()
         );
     }
+}
+
+#[test]
+fn agent_get_current_targets_the_calling_pane() {
+    let Operation::Get(params) = parse_with_caller(&["get", "--current"], Some("w1:p2")).unwrap()
+    else {
+        panic!("get")
+    };
+    assert_eq!(params.target, "w1:p2");
+    assert!(matches!(
+        parse_with_caller(&["get", "--current"], None),
+        Err(ParseError::Usage(message)) if message == "--current requires HERDR_PANE_ID"
+    ));
+    let Operation::Get(params) = parse_with_caller(&["get", "opaque"], Some("w1:p2")).unwrap()
+    else {
+        panic!("get")
+    };
+    assert_eq!(params.target, "opaque");
+    for args in [
+        vec!["get", "opaque", "--current"],
+        vec!["get", "--current", "opaque"],
+    ] {
+        assert!(
+            matches!(parse_with_caller(&args, Some("w1:p2")), Err(ParseError::Clap(error)) if error.exit_code() == 2),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn agent_wait_after_seq_and_next_parse() {
+    assert_eq!(
+        params(&["wait", "opaque", "--after-seq", "7"]),
+        serde_json::json!({"target":"opaque", "after_state_change_seq":7})
+    );
+    let Operation::Wait(params, options) = parse(&["wait", "opaque", "--next"]).unwrap() else {
+        panic!("wait")
+    };
+    assert!(options.next);
+    assert_eq!(params.after_state_change_seq, None);
+    let Operation::Wait(_, options) = parse(&["wait", "opaque"]).unwrap() else {
+        panic!("wait")
+    };
+    assert!(!options.next);
+    for args in [
+        vec!["wait", "opaque", "--next", "--after-seq", "3"],
+        vec!["wait", "opaque", "--after-seq=3", "--next"],
+        vec!["wait", "opaque", "--after-seq", "bad"],
+        vec!["wait", "opaque", "--after-seq=-1"],
+    ] {
+        assert!(
+            matches!(parse(&args), Err(ParseError::Clap(error)) if error.exit_code() == 2),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn agent_start_prompt_file_stays_out_of_the_start_request() {
+    let Operation::Start(params, options) = parse(&[
+        "start",
+        "name",
+        "--kind=codex",
+        "--pane=1",
+        "--prompt-file",
+        "brief.md",
+        "--",
+        "--prompt-file",
+    ])
+    .unwrap() else {
+        panic!("start")
+    };
+    assert_eq!(options.prompt_file.as_deref(), Some("brief.md"));
+    assert_eq!(
+        serde_json::to_value(params).unwrap(),
+        serde_json::json!({"name":"name", "kind":"codex", "pane_id":"1", "args":["--prompt-file"]})
+    );
+    let Operation::Start(_, options) =
+        parse(&["start", "name", "--kind=codex", "--pane=1"]).unwrap()
+    else {
+        panic!("start")
+    };
+    assert_eq!(options.prompt_file, None);
 }

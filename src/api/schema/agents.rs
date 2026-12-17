@@ -39,6 +39,10 @@ cli_params! {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub timeout_ms: Option<u64> => Field::new(None).input(bindings::timeout()
             .help("Fail after this many milliseconds")),
+        /// Match only a state whose `state_change_seq` is greater than this value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub after_state_change_seq: Option<u64> => Field::new(None).input(bindings::after_seq()
+            .help("Match only a state whose state_change_seq is greater than N")),
     }
 }
 

@@ -147,7 +147,8 @@ pub(super) fn wait_for_agent(
         }
     };
     let until = agent_wait_statuses(params.until);
-    if agent_wait_matches(&initial, &until, None) {
+    let after_state_change_seq = params.after_state_change_seq;
+    if agent_wait_matches(&initial, &until, after_state_change_seq) {
         return agent_wait_success(request_id, initial).map(Some);
     }
 
@@ -159,7 +160,8 @@ pub(super) fn wait_for_agent(
             timeout_ms: params.timeout_ms,
             initial,
             last_event_sequence,
-            after_state_change_seq: None,
+            after_state_change_seq,
+            event_matches_need_newer_seq: after_state_change_seq.is_some(),
             accept_transient_status: true,
             timeout_kind: AgentWaitTimeoutKind::Status,
         },
@@ -272,6 +274,7 @@ pub(super) fn prompt_agent(
                 initial,
                 last_event_sequence,
                 after_state_change_seq: Some(prompt_state_change_seq),
+                event_matches_need_newer_seq: false,
                 accept_transient_status: true,
                 timeout_kind,
             },
@@ -303,6 +306,7 @@ pub(super) fn prompt_agent(
             // the activity gate still terminate this settled-state wait.
             last_event_sequence,
             after_state_change_seq: None,
+            event_matches_need_newer_seq: false,
             accept_transient_status: false,
             timeout_kind: AgentWaitTimeoutKind::Status,
         },
@@ -346,6 +350,12 @@ struct ResolvedAgentWait {
     initial: crate::api::schema::AgentInfo,
     last_event_sequence: u64,
     after_state_change_seq: Option<u64>,
+    /// Holds event-only matches to `after_state_change_seq` as well. Events carry no
+    /// sequence, so a transient status counts only once a probe shows a newer sequence,
+    /// and a released agent, which can no longer be probed, never matches. The prompt
+    /// activity gate leaves this off: its baseline is read after submission, so a status
+    /// event replayed from before that read still shows the prompt's effect.
+    event_matches_need_newer_seq: bool,
     accept_transient_status: bool,
     timeout_kind: AgentWaitTimeoutKind,
 }
@@ -404,6 +414,7 @@ fn wait_for_resolved_agent(
                         if let Some(status) = final_status
                             .filter(|status| wait.until.contains(status))
                             .or(matched_event_status)
+                            .filter(|_| !wait.event_matches_need_newer_seq)
                         {
                             let mut matched = wait.initial.clone();
                             matched.agent_status = status;
@@ -473,7 +484,10 @@ fn wait_for_resolved_agent(
                     .map(AgentWaitOutcome::Response)
                     .map(Some);
             }
-            if let Some(status) = matched_event_status {
+            if let Some(status) = matched_event_status.filter(|_| {
+                !wait.event_matches_need_newer_seq
+                    || state_changed_after(&current, wait.after_state_change_seq)
+            }) {
                 let mut matched = current;
                 matched.agent_status = status;
                 return Ok(Some(AgentWaitOutcome::Matched(Box::new(matched))));
@@ -554,8 +568,14 @@ fn agent_wait_matches(
     until: &[crate::api::schema::AgentStatus],
     after_state_change_seq: Option<u64>,
 ) -> bool {
-    until.contains(&agent.agent_status)
-        && after_state_change_seq.is_none_or(|baseline| agent.state_change_seq > baseline)
+    until.contains(&agent.agent_status) && state_changed_after(agent, after_state_change_seq)
+}
+
+fn state_changed_after(
+    agent: &crate::api::schema::AgentInfo,
+    after_state_change_seq: Option<u64>,
+) -> bool {
+    after_state_change_seq.is_none_or(|baseline| agent.state_change_seq > baseline)
 }
 
 fn agent_get(
@@ -824,6 +844,186 @@ fn wait_matched_response(request_id: &str, event: serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::schema::{AgentInfo, AgentStatus, AgentWaitParams};
+    use crate::api::ApiRequestMessage;
+    use interprocess::local_socket::traits::Listener as _;
+
+    fn agent(agent_status: AgentStatus, state_change_seq: u64) -> AgentInfo {
+        AgentInfo {
+            terminal_id: "term_1".into(),
+            name: None,
+            agent: Some("pi".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            display_agent: None,
+            agent_status,
+            waiting_on_you: false,
+            screen_detection_skipped: false,
+            state_labels: Default::default(),
+            tokens: Default::default(),
+            agent_session: None,
+            workspace_id: "ws_1".into(),
+            tab_id: "tab_1".into(),
+            pane_id: "pane_1".into(),
+            focused: false,
+            launch_pending: false,
+            interactive_ready: false,
+            state_change_seq,
+            completion_seq: None,
+            cwd: None,
+            foreground_cwd: None,
+            revision: 0,
+        }
+    }
+
+    fn status_event(agent_status: AgentStatus) -> EventEnvelope {
+        EventEnvelope {
+            event: EventKind::PaneAgentStatusChanged,
+            data: EventData::PaneAgentStatusChanged {
+                pane_id: "pane_1".into(),
+                workspace_id: "ws_1".into(),
+                agent_status,
+                agent: Some("pi".into()),
+                title: None,
+                display_agent: None,
+                state_labels: Default::default(),
+            },
+        }
+    }
+
+    fn released_event(final_status: AgentStatus) -> EventEnvelope {
+        EventEnvelope {
+            event: EventKind::PaneAgentDetected,
+            data: EventData::PaneAgentDetected {
+                pane_id: "pane_1".into(),
+                workspace_id: "ws_1".into(),
+                agent: None,
+                released: true,
+                final_status: Some(final_status),
+            },
+        }
+    }
+
+    fn wait_params(after_state_change_seq: Option<u64>, timeout_ms: u64) -> AgentWaitParams {
+        AgentWaitParams {
+            target: "pane_1".into(),
+            until: Vec::new(),
+            timeout_ms: Some(timeout_ms),
+            after_state_change_seq,
+        }
+    }
+
+    /// Runs `agent.wait` against scripted `agent.get` probes. Each step publishes its
+    /// events, then answers one probe; the last step answers every later probe.
+    fn run_agent_wait(
+        params: AgentWaitParams,
+        steps: Vec<(Vec<EventEnvelope>, AgentInfo)>,
+    ) -> serde_json::Value {
+        let hub = EventHub::default();
+        let (api_tx, mut api_rx) = tokio::sync::mpsc::unbounded_channel::<ApiRequestMessage>();
+        let responder_hub = hub.clone();
+        let responder = std::thread::spawn(move || {
+            let mut steps = steps.into_iter();
+            let mut last = None;
+            while let Some(message) = api_rx.blocking_recv() {
+                assert!(
+                    matches!(message.request.method, Method::AgentGet(_)),
+                    "unexpected request: {:?}",
+                    message.request.method
+                );
+                if let Some((events, agent)) = steps.next() {
+                    for event in events {
+                        responder_hub.push(event);
+                    }
+                    last = Some(agent);
+                }
+                let agent = last.clone().expect("scripted agent");
+                let response = serde_json::to_string(&SuccessResponse {
+                    id: message.request.id,
+                    result: ResponseResult::AgentInfo { agent },
+                })
+                .unwrap();
+                message.respond_to.send(response).unwrap();
+            }
+        });
+
+        static NEXT_SOCKET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "herdr-agent-wait-{}-{}",
+            std::process::id(),
+            NEXT_SOCKET.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let listener = crate::ipc::bind_local_listener(&path).unwrap();
+        let client = crate::ipc::connect_local_stream(&path).unwrap();
+        let mut server = listener.accept().unwrap();
+        let running = Arc::new(AtomicBool::new(true));
+        let response = wait_for_agent("wait".into(), params, &mut server, &api_tx, &hub, &running)
+            .unwrap()
+            .expect("wait response");
+        drop(api_tx);
+        responder.join().unwrap();
+        drop(client);
+        let _ = std::fs::remove_file(&path);
+        serde_json::from_str(&response).unwrap()
+    }
+
+    #[test]
+    fn agent_wait_after_seq_skips_a_state_settled_at_the_baseline() {
+        let settled = || {
+            vec![(
+                vec![status_event(AgentStatus::Idle)],
+                agent(AgentStatus::Idle, 5),
+            )]
+        };
+
+        let plain = run_agent_wait(wait_params(None, 300), settled());
+        assert_eq!(plain["result"]["agent"]["agent_status"], "idle");
+
+        // The idle event only repeats the state at the baseline, so it must not match either.
+        let after = run_agent_wait(wait_params(Some(5), 300), settled());
+        assert_eq!(after["error"]["code"], "timeout", "{after}");
+    }
+
+    #[test]
+    fn agent_wait_after_seq_matches_the_next_settled_state_with_its_seq() {
+        let response = run_agent_wait(
+            wait_params(Some(5), 5_000),
+            vec![
+                (
+                    vec![status_event(AgentStatus::Working)],
+                    agent(AgentStatus::Idle, 5),
+                ),
+                (
+                    vec![status_event(AgentStatus::Idle)],
+                    agent(AgentStatus::Working, 6),
+                ),
+                (Vec::new(), agent(AgentStatus::Idle, 7)),
+            ],
+        );
+        assert_eq!(
+            response["result"]["agent"]["agent_status"], "idle",
+            "{response}"
+        );
+        assert_eq!(response["result"]["agent"]["state_change_seq"], 7);
+    }
+
+    #[test]
+    fn agent_wait_after_seq_reports_a_released_agent_as_not_running() {
+        let released = || {
+            vec![(
+                vec![released_event(AgentStatus::Idle)],
+                agent(AgentStatus::Working, 5),
+            )]
+        };
+
+        let plain = run_agent_wait(wait_params(None, 5_000), released());
+        assert_eq!(plain["result"]["agent"]["agent_status"], "idle", "{plain}");
+
+        // A released agent cannot be probed for the sequence of its final state.
+        let after = run_agent_wait(wait_params(Some(5), 5_000), released());
+        assert_eq!(after["error"]["code"], "agent_not_running", "{after}");
+    }
 
     #[test]
     fn agent_wait_probe_only_translates_agent_disappearance() {

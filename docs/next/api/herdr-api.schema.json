@@ -1678,6 +1678,15 @@
         },
         "AgentWaitParams": {
           "properties": {
+            "after_state_change_seq": {
+              "description": "Match only a state whose `state_change_seq` is greater than this value.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "target": {
               "type": "string"
             },
